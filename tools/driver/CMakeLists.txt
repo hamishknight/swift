@@ -85,6 +85,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     LINK_DEPENDS "${swift_frontend_unexported_symbols}")
 endif()
 
+# Plugin libraries instrumented for SWIFT_USE_SANITIZE_COVERAGE resolve the
+# coverage runtime symbols from swift-frontend. No shared library on
+# swift-frontend's link line references them, so the linker wouldn't export them.
+if(SWIFT_USE_SANITIZE_COVERAGE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(swift_frontend_sancov_symbols
+    "${CMAKE_CURRENT_SOURCE_DIR}/swift-frontend-sancov-symbols.txt")
+  target_link_options(swift-frontend PRIVATE
+    "LINKER:--dynamic-list=${swift_frontend_sancov_symbols}")
+  set_property(TARGET swift-frontend APPEND PROPERTY
+    LINK_DEPENDS "${swift_frontend_sancov_symbols}")
+endif()
+
 # Create a `swift-driver` executable adjacent to the `swift-frontend` executable
 # to ensure that `swiftc` forwards to the standalone driver when invoked.
 swift_create_early_driver_copies(swift-frontend)

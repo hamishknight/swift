@@ -1229,9 +1229,6 @@ endif()
 #
 swift_common_cxx_warnings()
 
-# Set sanitizer options for Swift compiler.
-swift_common_sanitizer_config()
-
 # Check if we're build with MSVC or clang-cl, as these compilers have similar command line arguments.
 if("${CMAKE_C_COMPILER_ID}" STREQUAL "MSVC" OR "${CMAKE_C_COMPILER_FRONTEND_VARIANT}" STREQUAL "MSVC")
   set(SWIFT_COMPILER_IS_MSVC_LIKE TRUE)

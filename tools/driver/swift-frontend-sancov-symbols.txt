@@ -1,0 +1,4 @@
+{
+  __sancov_lowest_stack;
+  __sanitizer_cov_*;
+};
