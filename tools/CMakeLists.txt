@@ -20,6 +20,9 @@ if(SWIFT_BUILD_COMPILER_DYLIB)
   add_swift_tool_subdirectory(swift-shlib)
 endif()
 
+# Set sanitizer options for Swift compiler.
+swift_common_sanitizer_config()
+
 add_swift_tool_subdirectory(driver)
 add_swift_tool_subdirectory(swift-compatibility-symbols)
 add_swift_tool_subdirectory(swift-demangle)

@@ -1,6 +1,11 @@
 add_pure_swift_host_library(swiftFuzzing STATIC
   Fuzzing.swift
 
+  DEPENDENCIES
+    Foundation
+    FoundationEssentials
+    swift_StringProcessing
+
   SWIFT_DEPENDENCIES
     _CompilerRegexParser
     _CompilerSwiftSyntax

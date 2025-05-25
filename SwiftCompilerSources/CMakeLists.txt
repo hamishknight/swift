@@ -383,6 +383,8 @@ function(add_swift_compiler_modules_library name)
   set_property(GLOBAL APPEND PROPERTY SWIFT_BUILDTREE_EXPORTS ${name})
 endfunction()
 
+# Set sanitizer options for Swift compiler.
+swift_common_sanitizer_config()
 
 # A dummy library if swift in the compiler is disabled
 add_swift_host_library(swiftCompilerStub OBJECT stubs.cpp)

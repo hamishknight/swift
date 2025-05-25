@@ -12,6 +12,9 @@
 # directory.
 list(APPEND LLVM_COMMON_DEPENDS intrinsics_gen clang-tablegen-targets)
 
+# Set sanitizer options for Swift compiler.
+swift_common_sanitizer_config()
+
 # Create a library that depends on all tool headers defined in include/module.modulemap
 #
 # TODO: generate this dynamically through the modulemap; this cannot use `sed`
