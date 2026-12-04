@@ -278,6 +278,9 @@ struct FuzzHeader: Codable {
   var splits: [Int] = []
   var sourceKitRequests: [SourceKitRequest] = []
   var extraArgs: [String] = []
+  /// Whether to compile each buffer in its own frontend job with
+  /// `-primary-file`, instead of one whole-module job.
+  var primaryFileJobs = false
   var extraOpts: [String: Any] = [:]
 
   init() {}
@@ -309,6 +312,7 @@ struct FuzzHeader: Codable {
     static let splits = Self("splits")
     static let sourceKitRequests = Self("sourceKitRequests")
     static let extraArgs = Self("extraArgs")
+    static let primaryFileJobs = Self("primaryFileJobs")
   }
 
   init(from decoder: any Decoder) throws {
@@ -316,7 +320,9 @@ struct FuzzHeader: Codable {
     self.splits = try container.decodeIfPresent([Int].self, forKey: .splits) ?? []
     self.sourceKitRequests = try container.decodeIfPresent([SourceKitRequest].self, forKey: .sourceKitRequests) ?? []
     self.extraArgs = try container.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
-    for extraKey in container.allKeys where extraKey != .splits && extraKey != .sourceKitRequests && extraKey != .extraArgs {
+    self.primaryFileJobs = try container.decodeIfPresent(Bool.self, forKey: .primaryFileJobs) ?? false
+    let knownKeys: Set<CodingKeys> = [.splits, .sourceKitRequests, .extraArgs, .primaryFileJobs]
+    for extraKey in container.allKeys where !knownKeys.contains(extraKey) {
       if let str = try? container.decode(String.self, forKey: extraKey) {
         extraOpts[extraKey.stringValue] = str
       } else if let dict = try? container.decode([String:String].self, forKey: extraKey) {
@@ -330,6 +336,7 @@ struct FuzzHeader: Codable {
     try container.encode(splits, forKey: .splits)
     try container.encode(sourceKitRequests, forKey: .sourceKitRequests)
     try container.encode(extraArgs, forKey: .extraArgs)
+    try container.encode(primaryFileJobs, forKey: .primaryFileJobs)
     for (key, value) in extraOpts {
       if let str = value as? String {
         try container.encode(str, forKey: CodingKeys(key))
@@ -575,7 +582,6 @@ extension FuzzerInput {
       }
       // For now just clear the SourceKit requests.
       header.sourceKitRequests = []
-      return header
     } else {
       // Re-adjust the split offsets after mutation.
       var lastOffset = 0
@@ -585,11 +591,14 @@ extension FuzzerInput {
         header.splits.append(lastOffset + last)
         lastOffset = last
       }
+      header.sourceKitRequests = getSourceKitRequests(
+        offsets: allOffsets, using: &random
+      )
+      header.extraArgs = getRandomExtraArgs(using: &random)
     }
-    header.sourceKitRequests = getSourceKitRequests(
-      offsets: allOffsets, using: &random
-    )
-    header.extraArgs = getRandomExtraArgs(using: &random)
+    // Always use primary-file jobs for multi-file inputs, they find the most
+    // interesting cases.
+    header.primaryFileJobs = !header.splits.isEmpty
     return header
   }
 
@@ -747,6 +756,14 @@ public func swift_Fuzzing_getSourceKitRequest(
   outKind.pointee = req.kind.index
   outOffset.pointee = req.offset
   outBufferIdx.pointee = req.fileIdx
+}
+
+@_cdecl("swift_Fuzzing_getPrimaryFileJobs")
+public func swift_Fuzzing_getPrimaryFileJobs(
+  _ rawInput: UnsafeMutableRawPointer
+) -> Bool {
+  let input = Unmanaged<FuzzerInput>.fromOpaque(rawInput).takeUnretainedValue()
+  return input.header.primaryFileJobs
 }
 
 @_cdecl("swift_Fuzzing_getExtraArgs")
