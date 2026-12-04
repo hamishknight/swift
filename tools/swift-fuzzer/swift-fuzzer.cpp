@@ -55,6 +55,8 @@ void swift_Fuzzing_getSourceKitRequest(void *_Nonnull input, ssize_t idx,
                                        ssize_t *_Nonnull outOffset,
                                        ssize_t *_Nonnull outBufferIdx);
 
+bool swift_Fuzzing_getPrimaryFileJobs(void *_Nonnull Input);
+
 const char * const* swift_Fuzzing_getExtraArgs(void *_Nonnull input,
                                                ssize_t *_Nonnull outCount);
 
@@ -237,6 +239,31 @@ doSourceKitRequest(SourceKitRequestKind Kind, size_t Offset,
   }
 }
 
+/// Runs a single frontend job. Returns false if the compiler instance could not
+/// be set up.
+static bool
+performFrontendJob(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> FS,
+                   llvm::ArrayRef<const char *> Args) {
+  CompilerInstance Instance;
+  Instance.getSourceMgr().setFileSystem(FS);
+
+  PrintingDiagnosticConsumer PDC;
+  PDC.setFormattingStyle(DiagnosticOptions::FormattingStyle::Swift);
+  Instance.addDiagnosticConsumer(&PDC);
+
+  CompilerInvocation Invocation;
+  Invocation.parseArgs(Args, Instance.getDiags(), nullptr, {},
+                       MainExecutablePath);
+
+  std::string Err;
+  if (Instance.setup(Invocation, Err))
+    return false;
+
+  int CompileRet = 0;
+  performCompile(Instance, CompileRet, /*observer*/ nullptr, Args);
+  return true;
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *_Data, size_t Size) {
   const char *Data = (const char *)_Data;
 
@@ -287,38 +314,41 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *_Data, size_t Size) {
                               std::move(overlayFS->getBufferForFile(InputPath).get()));
   }
 
-  CompilerInstance Instance;
-  Instance.getSourceMgr().setFileSystem(FS);
-
-  PrintingDiagnosticConsumer PDC;
-  PDC.setFormattingStyle(DiagnosticOptions::FormattingStyle::Swift);
-  Instance.addDiagnosticConsumer(&PDC);
-
-  CompilerInvocation Invocation;
-
-  std::vector<const char *> InvokArgs(ArgsBuffer.begin(), ArgsBuffer.end());
-  if (ArgsBuffer.empty())
-    InvokArgs.push_back("-typecheck");
-
-  for (auto &[Path, Buffer] : InputBuffers)
-    InvokArgs.push_back(Path.c_str());
-
-  // Append any extra args if needed.
   ssize_t numExtraArgs = 0;
   const char *const *extraArgs = swift_Fuzzing_getExtraArgs(FuzzInput,
                                                             &numExtraArgs);
-  for (auto i = 0; i < numExtraArgs; i++)
-    InvokArgs.push_back(extraArgs[i]);
 
-  Invocation.parseArgs(InvokArgs, Instance.getDiags(), nullptr, {},
-                       MainExecutablePath);
+  auto getInvocationArgs = [&](std::optional<size_t> PrimaryIdx) {
+    std::vector<const char *> Args(ArgsBuffer.begin(), ArgsBuffer.end());
+    if (ArgsBuffer.empty()) {
+      // Without '-o', the IR is written to stdout.
+      Args.insert(Args.end(), {"-emit-ir", "-o", "/dev/null"});
+    }
 
-  std::string Err;
-  if (Instance.setup(Invocation, Err))
+    for (auto [Idx, Input] : llvm::enumerate(InputBuffers)) {
+      if (Idx == PrimaryIdx)
+        Args.push_back("-primary-file");
+      Args.push_back(Input.first.c_str());
+    }
+    for (auto i = 0; i < numExtraArgs; i++)
+      Args.push_back(extraArgs[i]);
+
+    return Args;
+  };
+
+  // No primary file here: SourceKit selects the request's buffer as the IDE
+  // inspection target instead.
+  auto InvokArgs = getInvocationArgs(std::nullopt);
+
+  if (swift_Fuzzing_getPrimaryFileJobs(FuzzInput)) {
+    for (size_t Idx = 0; Idx < InputBuffers.size(); Idx++) {
+      llvm::errs() << "compiling primary file " << InputBuffers[Idx].first
+                   << "\n";
+      if (!performFrontendJob(FS, getInvocationArgs(Idx)))
+        return -1;
+    }
+  } else if (!performFrontendJob(FS, InvokArgs)) {
     return -1;
-  {
-    int CompileRet = 0;
-    performCompile(Instance, CompileRet, /*observer*/ nullptr, InvokArgs);
   }
 
   // Make sure we don't re-use any cached ASTs across inputs.
