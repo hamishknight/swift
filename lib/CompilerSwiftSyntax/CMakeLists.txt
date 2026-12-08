@@ -61,6 +61,10 @@ set(compiler_swiftsyntax_libs
   _CompilerSwiftDiagnostics
   _CompilerSwiftIDEUtils
 )
+# The mutator of swift-fuzzer.
+if(SWIFT_USE_SANITIZE_COVERAGE)
+  list(APPEND compiler_swiftsyntax_libs _CompilerSwiftSyntaxFuzzing)
+endif()
 
 foreach(lib ${compiler_swiftsyntax_libs})
   target_compile_options(${lib} PRIVATE "SHELL:-module-link-name ${lib}")

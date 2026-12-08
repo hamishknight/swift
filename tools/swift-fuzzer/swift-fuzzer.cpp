@@ -45,8 +45,13 @@ const char *_Nonnull swift_Fuzzing_getBuffer(void *_Nonnull input,
                                              ssize_t *_Nonnull outLen);
 
 void swift_Fuzzing_mutateSyntax(const char *_Nonnull Data, ssize_t Size,
-                                void *_Nonnull Context, char **_Nonnull Out,
-                                ssize_t *_Nonnull OutLen);
+                                void *_Nonnull Context, unsigned int Seed,
+                                char **_Nonnull Out, ssize_t *_Nonnull OutLen);
+
+void swift_Fuzzing_crossOver(const char *_Nonnull Data1, ssize_t Size1,
+                             const char *_Nonnull Data2, ssize_t Size2,
+                             void *_Nonnull Context, unsigned int Seed,
+                             char **_Nonnull Out, ssize_t *_Nonnull OutLen);
 
 ssize_t swift_Fuzzing_getNumSourceKitRequests(void *_Nonnull Input);
 
@@ -90,7 +95,7 @@ static void testMutations(std::unique_ptr<llvm::MemoryBuffer> buffer) {
     char *RandomSyntax = nullptr;
     ssize_t RandomSyntaxLen = 0;
     swift_Fuzzing_mutateSyntax(input.data(), input.size(), FuzzingContext,
-                               &RandomSyntax, &RandomSyntaxLen);
+                               /*Seed=*/i, &RandomSyntax, &RandomSyntaxLen);
     StringRef SyntaxRef(RandomSyntax, RandomSyntaxLen);
     llvm::errs() << SyntaxRef;
     input = SyntaxRef;
@@ -211,15 +216,34 @@ extern "C" size_t LLVMFuzzerCustomMutator(uint8_t *Data, size_t Size,
                                           size_t MaxSize, unsigned int Seed) {
   char *OutSyntax = nullptr;
   ssize_t OutLen = 0;
-  swift_Fuzzing_mutateSyntax((const char *)Data, Size, FuzzingContext,
+  swift_Fuzzing_mutateSyntax((const char *)Data, Size, FuzzingContext, Seed,
                              &OutSyntax, &OutLen);
   SWIFT_DEFER { free(OutSyntax); };
 
-  // Truncate the output if needed, note this should never happen in practice
-  // since we set 'max_len' to a very high value.
-  size_t OutSize = (size_t)OutLen <= MaxSize ? OutLen : MaxSize;
-  memcpy(Data, OutSyntax, OutSize);
-  return OutSize;
+  // A truncated mutant would have parse errors, so keep the input instead.
+  // This should never happen in practice since we set 'max_len' to a very
+  // high value.
+  if ((size_t)OutLen > MaxSize)
+    return Size;
+  memcpy(Data, OutSyntax, OutLen);
+  return OutLen;
+}
+
+extern "C" size_t LLVMFuzzerCustomCrossOver(const uint8_t *Data1, size_t Size1,
+                                            const uint8_t *Data2, size_t Size2,
+                                            uint8_t *Out, size_t MaxOutSize,
+                                            unsigned int Seed) {
+  char *OutSyntax = nullptr;
+  ssize_t OutLen = 0;
+  swift_Fuzzing_crossOver((const char *)Data1, Size1, (const char *)Data2,
+                          Size2, FuzzingContext, Seed, &OutSyntax, &OutLen);
+  SWIFT_DEFER { free(OutSyntax); };
+
+  // Returning 0 tells libFuzzer that there is no cross-over.
+  if ((size_t)OutLen > MaxOutSize)
+    return 0;
+  memcpy(Out, OutSyntax, OutLen);
+  return OutLen;
 }
 
 static void

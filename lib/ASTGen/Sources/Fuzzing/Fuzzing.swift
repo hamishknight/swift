@@ -5,209 +5,10 @@
 //  Created by Hamish on 01/06/2025.
 //
 
-@_spi(RawSyntax)
 import SwiftSyntax
 import SwiftParser
+import SwiftSyntaxFuzzing
 import Foundation
-
-extension RawTokenKind {
-  static var lastKind: Self { .wildcard }
-
-  static let allCases = (0...lastKind.rawValue).map { Self(rawValue: $0)! }
-  static let weightTable = allCases.flatMap {
-    Array(repeating: $0, count: $0.weight)
-  }
-
-  var weight: Int {
-    switch self {
-    case .backtick, .colonColon:
-      // Rare grammar
-      5
-    case .arrow, .backslash, .atSign, .ellipsis, .leftAngle, .rightAngle,
-        .prefixAmpersand, .wildcard:
-      // Infrequent grammar
-      10
-    case .leftSquare, .rightSquare, .binaryOperator, .equal, .prefixOperator, .infixQuestionMark,
-        .postfixOperator, .exclamationMark, .postfixQuestionMark:
-      20
-    case .leftBrace, .rightBrace, .leftParen, .rightParen:
-      // Slightly more frequent
-      30
-    case .colon, .comma, .period, .keyword:
-      // More frequent grammer
-      40
-    case .floatLiteral, .integerLiteral:
-      // Expressions
-      20
-    case .identifier:
-      // Common grammar
-      100
-    case .dollarIdentifier, .singleQuote, .stringQuote, .stringSegment,
-        .multilineStringQuote, .semicolon, .regexSlash, .regexLiteralPattern,
-        .regexPoundDelimiter, .rawStringPoundDelimiter:
-      2
-    case .shebang, .unknown, .endOfFile:
-      // Boring tokens
-      0
-    case .pound, .poundAvailable, .poundElse, .poundElseif, .poundEndif,
-        .poundIf, .poundSourceLocation, .poundUnavailable:
-      1
-    }
-  }
-
-  init<R: RandomNumberGenerator>(random: inout R) {
-    self = Self.weightTable.randomElement(using: &random)!
-  }
-}
-
-extension Keyword {
-  static var lastKind: Self { .yield }
-
-  static let allCases = (0...lastKind.rawValue).map { Keyword(rawValue: $0)! }
-  static let weightTable = allCases.flatMap {
-    Array(repeating: $0, count: $0.weight)
-  }
-
-  var weight: Int {
-    switch self {
-    case .fallthrough, .operator, .precedencegroup, .super, .internal,
-        .private, .fileprivate, .public, .defer, .default:
-      1
-    case .Any, .as, .is, .continue, .break, .deinit, .rethrows, .inout, .struct,
-        .subscript, .class, .enum, .import, .associatedtype, .protocol, .unsafe:
-      5
-    case .repeat, .each, .typealias:
-      10
-    case .in, .where, .mutating, .try, .nil, .throws, .static, .false, .true:
-      15
-    case .if, .do, .switch, .throw, .while, .for, .catch, .case, .else,
-        .guard, .extension, .`init`, .Self:
-      20
-    case .`self`:
-      50
-    case .func:
-      75
-    case .let, .var, .return:
-      100
-    default:
-      1
-    }
-  }
-
-  init<R: RandomNumberGenerator>(random: inout R) {
-    self = Keyword.weightTable.randomElement(using: &random)!
-  }
-}
-
-extension TokenKind {
-  init<R: RandomNumberGenerator>(
-    from source: inout R,
-    getIdentifier: (inout R) -> String,
-    getOperator: (inout R) -> String
-  ) {
-    func getTextFor(_ kind: RawTokenKind) -> String {
-      switch kind {
-      case .dollarIdentifier:
-        return "$" + getIdentifier(&source)
-      case .identifier:
-        return getIdentifier(&source)
-      case .integerLiteral:
-        return "0"
-      case .floatLiteral:
-        return "0.0"
-      case .keyword:
-        return String(syntaxText: Keyword(random: &source).defaultText)
-      case .prefixOperator, .binaryOperator, .postfixOperator:
-        return getOperator(&source)
-      case .rawStringPoundDelimiter, .regexPoundDelimiter:
-        return "#"
-      case .regexLiteralPattern, .stringSegment:
-        return "x"
-      default:
-        fatalError("unexpected token \(kind)")
-      }
-    }
-    let kind = RawTokenKind(random: &source)
-    let text = kind.defaultText.map(String.init) ?? getTextFor(kind)
-    self = TokenKind.fromRaw(kind: kind, text: text)
-  }
-}
-
-struct KnownSyntaxNames {
-  private(set) var names: Set<String> = []
-  private(set) var operators: Set<String> = []
-
-  mutating func recordName(_ name: String) {
-    self.names.insert(name)
-  }
-
-  mutating func recordLabel(_ label: String) {
-    self.names.insert(label)
-  }
-
-  mutating func recordOperator(_ op: String) {
-    self.operators.insert(op)
-  }
-
-  func getFreshName() -> String {
-    var i = 0
-    var result: String { "x\(i)" }
-    while names.contains(result) { i += 1 }
-    return result
-  }
-}
-
-fileprivate final class SyntaxNameCollector: SyntaxVisitor {
-  var names = KnownSyntaxNames()
-
-  init() {
-    super.init(viewMode: .sourceAccurate)
-  }
-
-  func recordIdentifier(_ token: TokenSyntax) {
-    switch token.rawTokenKind {
-    case .identifier:
-      names.recordName(token.text)
-    case .binaryOperator, .prefixOperator, .postfixOperator:
-      names.recordOperator(token.text)
-    default:
-      break
-    }
-  }
-
-  override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
-    if let parent = token.parent,
-       parent.is(FunctionParameterSyntax.self) ||
-        parent.is(LabeledExprSyntax.self) {
-      // Already visited.
-      return .visitChildren
-    }
-    recordIdentifier(token)
-    return .visitChildren
-  }
-
-  override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
-    names.recordLabel(node.firstName.text)
-    recordIdentifier(node.secondName ?? node.firstName)
-    return .visitChildren
-  }
-
-
-  override func visit(_ node: LabeledExprSyntax) -> SyntaxVisitorContinueKind {
-    if let label = node.label {
-      names.recordLabel(label.text)
-    }
-    return .visitChildren
-  }
-
-  static func collect(_ trees: [SourceFileSyntax]) -> KnownSyntaxNames {
-    let visitor = Self()
-    for tree in trees {
-      visitor.walk(tree)
-    }
-    return visitor.names
-  }
-}
 
 final class FuzzingContext {
   private static let maxInputs = 1000
@@ -233,8 +34,30 @@ final class FuzzingContext {
     return cached
   }
 
-  func next(from text: String) -> String {
-    getOrCreateInput(from: text).randomlyMutating(maxLength: maxLength)
+  func mutating(_ text: String, seed: UInt32) -> String {
+    getOrCreateInput(from: text).mutated(seed: seed, maxLength: maxLength)
+  }
+
+  func crossingOver(_ text: String, with donorText: String, seed: UInt32) -> String {
+    let donor = getOrCreateInput(from: donorText)
+    return getOrCreateInput(from: text).crossedOver(
+      with: donor, seed: seed, maxLength: maxLength
+    )
+  }
+
+  /// Copies `text` into a buffer from `malloc`, which the caller frees.
+  static func export(
+    _ text: String,
+    to out: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
+    length outLen: UnsafeMutablePointer<Int>
+  ) {
+    var text = text
+    text.withUTF8 { buffer in
+      let ptr = malloc(buffer.count).assumingMemoryBound(to: CChar.self)
+      memcpy(ptr, buffer.baseAddress!, buffer.count)
+      out.pointee = ptr
+      outLen.pointee = buffer.count
+    }
   }
 }
 
@@ -358,11 +181,53 @@ struct FuzzHeader: Codable {
   }
 }
 
+// MARK: - Mutator configuration
+
+extension FuzzHeader {
+  /// Whether `extraArgs` makes the frontend compile every buffer as a library
+  /// file.
+  var parsesAsLibrary: Bool {
+    extraArgs.contains("-parse-as-library")
+  }
+
+  /// The language mode that `extraArgs` selects.
+  var swiftVersion: Parser.SwiftVersion {
+    // The frontend takes the last occurrence of the option.
+    let optionIdx = extraArgs.indices.dropLast().last(where: {
+      extraArgs[$0] == "-language-mode" || extraArgs[$0] == "-swift-version"
+    })
+    guard let optionIdx else {
+      // The frontend's default language mode is 5.
+      return .v5
+    }
+    switch extraArgs[optionIdx + 1].prefix(while: { $0 != "." }) {
+    case "4":
+      return .v4
+    case "5":
+      return .v5
+    default:
+      return .v6
+    }
+  }
+
+  /// The configuration of the mutator for the buffer at `bufferIdx`.
+  func mutatorConfiguration(
+    forBuffer bufferIdx: Int
+  ) -> SyntaxMutator.Configuration {
+    // The frontend compiles buffer 0, main.swift, as the main file unless
+    // -parse-as-library is passed. Every other buffer is a library file.
+    let fileMode: SyntaxMutator.Configuration.FileMode =
+      bufferIdx == 0 && !parsesAsLibrary ? .main : .library
+    return SyntaxMutator.Configuration(
+      swiftVersion: swiftVersion, fileMode: fileMode
+    )
+  }
+}
+
 final class FuzzerInput {
   let header: FuzzHeader
   let headerOffset: Int
   let trees: [SourceFileSyntax]
-  let knownNames: KnownSyntaxNames
   let originalText: String
   let extraArgs: UnsafeMutableBufferPointer<UnsafeMutablePointer<CChar>>
 
@@ -370,7 +235,6 @@ final class FuzzerInput {
     let newText: String
     (self.trees, self.header, newText) = Self.parse(text)
     self.headerOffset = text.utf8.count - newText.utf8.count
-    self.knownNames = SyntaxNameCollector.collect(trees)
     self.originalText = text
     self.extraArgs = .allocate(capacity: header.extraArgs.count)
     for (idx, arg) in header.extraArgs.enumerated() {
@@ -421,85 +285,26 @@ extension FuzzerInput {
       subtrees.append(text[start ..< end])
     }
     let trees = subtrees.map {
-      var parser = Parser(String($0))
-      return SourceFileSyntax.parse(from: &parser)
+      Parser.parse(source: String($0), swiftVersion: header.swiftVersion)
     }
     return (trees, header, text)
   }
 
-  func getRandomName<R: RandomNumberGenerator>(_ random: inout R) -> String {
-    // 10% unique, 90% existing.
-    if random.next(upperBound: UInt8(10)) == 0 {
-      return knownNames.getFreshName()
-    } else {
-      let names = Array(knownNames.names)
-      return names.randomElement(using: &random) ?? knownNames.getFreshName()
-    }
-  }
-
-  func getRandomOperator<R: RandomNumberGenerator>(_ random: inout R) -> String {
-    let operators = Array(knownNames.operators)
-    return operators.randomElement(using: &random) ?? ["+", "-", "*", "??"].randomElement()!
-  }
-
-  func getRandomTrivia<R: RandomNumberGenerator>(
-    _ random: inout R
-  ) -> (leading: Trivia, trailing: Trivia) {
-    let choices: [(Trivia, Trivia)] = [
-      ([], []),
-      (.space, .space),
-      (.space, .space),
-      (.space, .space),
-      (.space, .space),
-      (.space, .space),
-      (.space, []),
-      (.space, []),
-      (.space, []),
-      (.space, []),
-      (.space, []),
-      ([], .space),
-      ([], .space),
-      ([], .space),
-      ([], .space),
-      ([], .space),
-      (.newline, []),
-      (.newline, []),
-      (.newline, []),
-    ]
-    return choices.randomElement(using: &random)!
-  }
-
-  func getRandomToken<R: RandomNumberGenerator>(_ random: inout R) -> TokenSyntax {
-    let kind = TokenKind(
-      from: &random,
-      getIdentifier: getRandomName,
-      getOperator: getRandomOperator
-    )
-    let (leading, trailing) = getRandomTrivia(&random)
-    return TokenSyntax(
-      kind, leadingTrivia: leading, trailingTrivia: trailing, presence: .present
-    )
-  }
-
-  private func getTokenOffsets(_ tokens: [TokenSyntax]) -> [Int] {
+  private static func getTokenOffsets(_ tree: SourceFileSyntax) -> [Int] {
     var seenOffsets: Set<Int> = []
     var offsets: [Int] = []
-    var preOffset = 0
-    for token in tokens {
-      guard token.tokenKind != .endOfFile else { break }
-      let totalLen = token.totalLength.utf8Length
-      let start = token.leadingTriviaLength.utf8Length
-      let end = totalLen - token.trailingTriviaLength.utf8Length
-      for offset in [preOffset + start, preOffset + end] {
-        guard seenOffsets.insert(offset).inserted else { continue }
+    for token in tree.tokens(viewMode: .sourceAccurate)
+    where token.tokenKind != .endOfFile {
+      let start = token.positionAfterSkippingLeadingTrivia.utf8Offset
+      let end = token.endPositionBeforeTrailingTrivia.utf8Offset
+      for offset in [start, end] where seenOffsets.insert(offset).inserted {
         offsets.append(offset)
       }
-      preOffset += totalLen
     }
     return offsets
   }
 
-  private func getSourceKitRequests(
+  private static func getSourceKitRequests(
     offsets: [[Int]], using random: inout some RandomNumberGenerator
   ) -> [SourceKitRequest] {
     let joinedOffsets = offsets.flatMap {$0}
@@ -513,10 +318,12 @@ extension FuzzerInput {
     let averageMul = max(tokenMul, joinedOffsets.count)
     let probMul = (precisionMul * (averageMul - tokenMul)) / averageMul
 
+    // A mutation can leave a buffer empty, with no offset to pick.
+    let fileIdxs = offsets.indices.filter { !offsets[$0].isEmpty }
     var selected: Set<SourceKitRequest> = []
     repeat {
       while selected.count < joinedOffsets.count {
-        let fileIdx = offsets.indices.randomElement(using: &random)!
+        let fileIdx = fileIdxs.randomElement(using: &random)!
         let newOffset = offsets[fileIdx].randomElement(using: &random)!
         let req = SourceKitRequest(
           kind: .complete, offset: newOffset, fileIdx: fileIdx
@@ -541,6 +348,11 @@ extension FuzzerInput {
     var result: [String] = []
     result += ["-language-mode", "\(langMode)"]
     result.append("-experimental-allow-module-with-compiler-errors")
+    // An input in library mode has no top-level code, so it must stay in
+    // library mode.
+    if header.parsesAsLibrary {
+      result.append("-parse-as-library")
+    }
     // 50% change to emit each supplementary output.
     if .random(using: &random) {
       result += ["-emit-module-path", "/dev/null"]
@@ -565,144 +377,203 @@ extension FuzzerInput {
     }
     return result
   }
+}
 
-  private func getNewHeader(
-    tokens: [[TokenSyntax]],
-    using random: inout some RandomNumberGenerator
-  ) -> FuzzHeader {
+// MARK: - Mutation
+
+extension FuzzerInput {
+  /// A mutant of this input with about `maxLength` bytes at most. The same
+  /// input, `seed`, and `maxLength` give the same mutant.
+  func mutated(seed: UInt32, maxLength: Int) -> String {
+    var random = SyntaxMutator.SeededGenerator(seed: UInt64(seed))
     var header = self.header
-    let allOffsets = tokens.map(getTokenOffsets)
+    var buffers = Self.strippingLeadingTrivia(trees)
 
     // 1% chance of splitting or joining file.
     if Int.random(in: 0 ..< 100, using: &random) == 0 {
-      if tokens.count == 1, let offset = allOffsets.first!.randomElement(using: &random) {
-        header.splits = [offset]
-      } else {
-        header.splits = []
-      }
-      // For now just clear the SourceKit requests.
-      header.sourceKitRequests = []
+      buffers = Self.splittingOrJoining(buffers, header: header, using: &random)
     } else {
-      // Re-adjust the split offsets after mutation.
-      var lastOffset = 0
-      header.splits = []
-      for offsets in allOffsets.dropLast() {
-        let last = offsets.last ?? 0
-        header.splits.append(lastOffset + last)
-        lastOffset = last
-      }
-      header.sourceKitRequests = getSourceKitRequests(
-        offsets: allOffsets, using: &random
-      )
+      // Choose the arguments first, so the mutant is valid in their language
+      // mode.
       header.extraArgs = getRandomExtraArgs(using: &random)
+      let bufferIdx = Int.random(in: buffers.indices, using: &random)
+      let mutator = SyntaxMutator(
+        configuration: header.mutatorConfiguration(forBuffer: bufferIdx)
+      )
+      buffers[bufferIdx] = mutator.mutate(
+        buffers[bufferIdx],
+        maxOutputBytes: maxBufferLength(bufferIdx, maxLength: maxLength),
+        using: &random
+      ).tree
     }
+    return Self.encode(buffers, header: header, using: &random)
+  }
+
+  /// A mutant of this input that splices code from a buffer of `donor` into
+  /// one of its buffers, with about `maxLength` bytes at most. The same inputs,
+  /// `seed`, and `maxLength` give the same mutant.
+  func crossedOver(
+    with donor: FuzzerInput, seed: UInt32, maxLength: Int
+  ) -> String {
+    var random = SyntaxMutator.SeededGenerator(seed: UInt64(seed))
+    var header = self.header
+    var buffers = Self.strippingLeadingTrivia(trees)
+
+    header.extraArgs = getRandomExtraArgs(using: &random)
+    let bufferIdx = Int.random(in: buffers.indices, using: &random)
+    let donorTree = donor.trees[Int.random(in: donor.trees.indices, using: &random)]
+    let mutator = SyntaxMutator(
+      configuration: header.mutatorConfiguration(forBuffer: bufferIdx)
+    )
+    buffers[bufferIdx] = mutator.crossOver(
+      buffers[bufferIdx],
+      donor: donorTree,
+      maxOutputBytes: maxBufferLength(bufferIdx, maxLength: maxLength),
+      using: &random
+    ).tree
+    return Self.encode(buffers, header: header, using: &random)
+  }
+
+  /// The size of the buffer at `bufferIdx` that keeps this input at
+  /// `maxLength` bytes, if the header keeps its current size.
+  private func maxBufferLength(_ bufferIdx: Int, maxLength: Int) -> Int {
+    let otherBytes = originalText.utf8.count - bufferSegments[bufferIdx].count
+    return max(0, maxLength - otherBytes)
+  }
+
+  /// Strips leading trivia from the first token in the first tree. This
+  /// ensures we get rid of uninteresting trivia that is usually written at the
+  /// top of fuzz inputs, e.g RUN lines.
+  private static func strippingLeadingTrivia(
+    _ trees: [SourceFileSyntax]
+  ) -> [SourceFileSyntax] {
+    var trees = trees
+    trees[0].leadingTrivia = []
+    return trees
+  }
+
+  /// The text of a buffer. It ends in a newline, so joining it with the next
+  /// buffer cannot merge two tokens.
+  private static func bufferText(_ tree: SourceFileSyntax) -> String {
+    let text = tree.description
+    return text.utf8.last == UInt8(ascii: "\n") ? text : text + "\n"
+  }
+
+  /// The input that holds `buffers`, with new splits and SourceKit requests in
+  /// `header`.
+  private static func encode(
+    _ buffers: [SourceFileSyntax], header: FuzzHeader,
+    using random: inout some RandomNumberGenerator
+  ) -> String {
+    var header = header
+    // A mutation can give the first token leading trivia again.
+    let buffers = strippingLeadingTrivia(buffers)
+    let texts = buffers.map(bufferText)
+
+    header.splits = []
+    var splitOffset = 0
+    for text in texts.dropLast() {
+      splitOffset += text.utf8.count
+      header.splits.append(splitOffset)
+    }
+    header.sourceKitRequests = getSourceKitRequests(
+      offsets: buffers.map(getTokenOffsets), using: &random
+    )
     // Always use primary-file jobs for multi-file inputs, they find the most
     // interesting cases.
-    header.primaryFileJobs = !header.splits.isEmpty
-    return header
-  }
-
-  private func requireSpaceBetween(_ lhs: TokenSyntax, _ rhs: TokenSyntax) -> Bool {
-    guard lhs.trailingTrivia.isEmpty && rhs.leadingTrivia.isEmpty else {
-      return false
-    }
-    func needsSpace(_ kind: RawTokenKind) -> Bool {
-      switch kind {
-      case .identifier, .keyword, .stringSegment, .regexLiteralPattern,
-          .integerLiteral, .floatLiteral:
-        return true
-      default:
-        return false
-      }
-    }
-    return needsSpace(lhs.rawTokenKind) && needsSpace(rhs.rawTokenKind)
-  }
-
-  private func randomlyMutatingTokens<R: RandomNumberGenerator>(
-    _ tokens: inout [TokenSyntax], using random: inout R, maxLength: Int
-  ) {
-    tokens.removeAll(where: { $0.tokenKind == .endOfFile })
-
-    // Aim to do an average of 1 mutation per 100 tokens, 20 mutations max.
-    let tokenMul = 100
-    let maxMutations = 20
-    let precisionMul = 1_000_000
-    let averageMul = max(tokenMul, tokens.count)
-    let probMul = (precisionMul * (averageMul - tokenMul)) / averageMul
-
-    // Track the number of bytes used to ensure we don't go past the maximum.
-    var numBytes = originalText.utf8.count
-
-    var numMutations = 0
-    repeat {
-      // 70% insert, 30% remove
-      if numBytes < maxLength,
-         tokens.count <= 1 || Int.random(in: 0 ..< 100, using: &random) < 70 {
-        let idx = Int.random(in: 0 ... tokens.count, using: &random)
-        var tok = getRandomToken(&random)
-        if idx > 0, requireSpaceBetween(tokens[idx - 1], tok) {
-          tok = tok.with(\.leadingTrivia, .space)
-        }
-        if idx < tokens.count, requireSpaceBetween(tok, tokens[idx]) {
-          tok = tok.with(\.trailingTrivia, .space)
-        }
-//        print("=== \(numBytes) =============== insert '\(tok.text)' ====================")
-        numBytes += tok.totalLength.utf8Length
-        tokens.insert(tok, at: idx)
-      } else if tokens.count > 1 {
-        let idx = Int.random(in: tokens.indices, using: &random)
-        if idx > 0 && idx + 1 < tokens.count,
-           requireSpaceBetween(tokens[idx - 1], tokens[idx + 1]) {
-          tokens[idx - 1] = tokens[idx - 1].with(\.trailingTrivia, .space)
-        }
-//        print("=== \(numBytes) =============== remove at \(idx) =======================")
-        numBytes -= tokens[idx].totalLength.utf8Length
-        tokens.remove(at: idx)
-      } else {
-        break
-      }
-      numMutations += 1
-    } while numBytes > maxLength || (numMutations < maxMutations &&
-              Int.random(in: 0 ..< precisionMul, using: &random) < probMul)
-  }
-
-  func randomlyMutating(maxLength: Int) -> String {
-    var allTokens = trees.map { Array($0.tokens(viewMode: .sourceAccurate)) }
-    var random = SystemRandomNumberGenerator()
-
-    // Strip leading trivia from the first token in the first tree. This ensures
-    // we get rid of an old fuzz header and other uninteresting trivia that
-    // is usually written at the top of fuzz inputs, e.g RUN lines.
-    if !allTokens[0].isEmpty {
-      allTokens[0][0].leadingTrivia = []
-    }
-
-    for idx in allTokens.indices {
-      randomlyMutatingTokens(
-        &allTokens[idx], using: &random, maxLength: maxLength
-      )
-    }
-
-    // Strip leading trivia again. `randomlyMutatingTokens` is guaranteed to
-    // produce a non-empty output.
-    allTokens[0][0].leadingTrivia = []
+    header.primaryFileJobs = buffers.count > 1
 
     var result = ""
-
-    let header = getNewHeader(tokens: allTokens, using: &random)
     header.asTrivia.write(to: &result)
-
-    for tokens in allTokens {
-      for token in tokens {
-        token.write(to: &result)
-      }
-    }
-    if result.last != "\n" {
-      result.append("\n")
+    for text in texts {
+      result += text
     }
     return result
   }
 }
+
+// MARK: - Splitting and joining
+
+extension FuzzerInput {
+  /// Splits a single buffer in two, or joins multiple buffers into one.
+  /// Returns `buffers` when a split would give a buffer parse errors.
+  private static func splittingOrJoining(
+    _ buffers: [SourceFileSyntax], header: FuzzHeader,
+    using random: inout some RandomNumberGenerator
+  ) -> [SourceFileSyntax] {
+    guard buffers.count == 1 else {
+      let joined = buffers.map(bufferText).joined()
+      return [Parser.parse(source: joined, swiftVersion: header.swiftVersion)]
+    }
+    let file = buffers[0]
+    let items = Array(file.statements)
+    guard !items.contains(where: isFilePrivate) else {
+      // Code that moves to the new buffer could no longer see a private
+      // declaration that stays, or the other way around.
+      return buffers
+    }
+
+    // Only a trailing run of declarations can move to the new buffer.
+    var firstMovableIdx = items.endIndex
+    while firstMovableIdx > items.startIndex,
+          canMoveToLibraryFile(
+            items[firstMovableIdx - 1], parsesAsLibrary: header.parsesAsLibrary
+          ) {
+      firstMovableIdx -= 1
+    }
+    let lowestSplitIdx = max(firstMovableIdx, 1)
+    guard lowestSplitIdx < items.endIndex else {
+      return buffers
+    }
+    let splitIdx = Int.random(
+      in: lowestSplitIdx ..< items.endIndex, using: &random
+    )
+
+    // The new buffer needs the imports that the moved code may rely on.
+    let imports = items[..<splitIdx].filter { $0.item.is(ImportDeclSyntax.self) }
+    let kept = file.with(\.statements, CodeBlockItemListSyntax(items[..<splitIdx]))
+    let moved = SourceFileSyntax(
+      statements: CodeBlockItemListSyntax(imports + items[splitIdx...])
+    )
+    // Parse the text, so the new trees have correct positions. A moved item
+    // that followed a ';' on the same line has no newline before it.
+    let split = [kept, moved].map {
+      Parser.parse(source: bufferText($0), swiftVersion: header.swiftVersion)
+    }
+    return split.contains(where: \.hasError) ? buffers : split
+  }
+
+  /// Whether `item` is a `private` or `fileprivate` declaration.
+  private static func isFilePrivate(_ item: CodeBlockItemSyntax) -> Bool {
+    guard let modifiers = item.item.asProtocol((any WithModifiersSyntax).self)?.modifiers else {
+      return false
+    }
+    return modifiers.contains {
+      $0.name.tokenKind == .keyword(.private) ||
+        $0.name.tokenKind == .keyword(.fileprivate)
+    }
+  }
+
+  /// Whether `item` stays valid when it moves from buffer 0 to a library file.
+  private static func canMoveToLibraryFile(
+    _ item: CodeBlockItemSyntax, parsesAsLibrary: Bool
+  ) -> Bool {
+    switch item.item.kind {
+    case .actorDecl, .classDecl, .enumDecl, .extensionDecl, .functionDecl,
+        .operatorDecl, .precedenceGroupDecl, .protocolDecl, .structDecl,
+        .typeAliasDecl:
+      return true
+    case .variableDecl:
+      // A variable in a main file is top-level code, which a library file
+      // cannot hold, and which has different isolation in Swift 6.
+      return parsesAsLibrary
+    default:
+      return false
+    }
+  }
+}
+
+// MARK: - C entry points
 
 @_cdecl("swift_Fuzzing_getFuzzerInput")
 public func getFuzzerInput(
@@ -785,17 +656,33 @@ public func swift_Fuzzing_createFuzzingContext(
 @_cdecl("swift_Fuzzing_mutateSyntax")
 public func swift_Fuzzing_mutateSyntax(
   _ inputPtr: UnsafePointer<CChar>, _ inputCount: Int,
-  _ rawContext: UnsafeMutableRawPointer,
+  _ rawContext: UnsafeMutableRawPointer, _ seed: UInt32,
   _ out: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
   _ outLen: UnsafeMutablePointer<Int>
 ) {
   let context = Unmanaged<FuzzingContext>.fromOpaque(rawContext).takeUnretainedValue()
   let buffer = UnsafeRawBufferPointer(start: inputPtr, count: inputCount)
-  var new = context.next(from: String(decoding: buffer, as: UTF8.self))
-  new.withUTF8 { buffer in
-    let ptr = malloc(buffer.count).assumingMemoryBound(to: CChar.self)
-    memcpy(ptr, buffer.baseAddress!, buffer.count)
-    out.pointee = ptr
-    outLen.pointee = buffer.count
-  }
+  let mutant = context.mutating(
+    String(decoding: buffer, as: UTF8.self), seed: seed
+  )
+  FuzzingContext.export(mutant, to: out, length: outLen)
+}
+
+@_cdecl("swift_Fuzzing_crossOver")
+public func swift_Fuzzing_crossOver(
+  _ inputPtr: UnsafePointer<CChar>, _ inputCount: Int,
+  _ donorPtr: UnsafePointer<CChar>, _ donorCount: Int,
+  _ rawContext: UnsafeMutableRawPointer, _ seed: UInt32,
+  _ out: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
+  _ outLen: UnsafeMutablePointer<Int>
+) {
+  let context = Unmanaged<FuzzingContext>.fromOpaque(rawContext).takeUnretainedValue()
+  let buffer = UnsafeRawBufferPointer(start: inputPtr, count: inputCount)
+  let donorBuffer = UnsafeRawBufferPointer(start: donorPtr, count: donorCount)
+  let mutant = context.crossingOver(
+    String(decoding: buffer, as: UTF8.self),
+    with: String(decoding: donorBuffer, as: UTF8.self),
+    seed: seed
+  )
+  FuzzingContext.export(mutant, to: out, length: outLen)
 }
