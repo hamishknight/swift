@@ -14,9 +14,21 @@ final class FuzzingContext {
   private static let maxInputs = 1000
   private var cachedInputs: [FuzzerInput] = []
   private var maxLength: Int
+  private var statistics = Statistics()
+  /// The file that `writeStatistics()` writes, or nil to only print the
+  /// statistics.
+  private let statisticsPath: String?
 
-  init(maxLength: Int) {
+  /// Creates a context that writes its statistics to a file of its own in
+  /// `statisticsDirectory`, if it is not nil.
+  init(maxLength: Int, statisticsDirectory: String? = nil) {
     self.maxLength = maxLength
+    self.statisticsPath = statisticsDirectory.map {
+      try? FileManager.default.createDirectory(
+        atPath: $0, withIntermediateDirectories: true
+      )
+      return Self.statisticsPath(in: $0)
+    }
   }
 
   func getOrCreateInput(from text: String) -> FuzzerInput {
@@ -61,6 +73,98 @@ final class FuzzingContext {
   }
 }
 
+// MARK: - Statistics
+
+extension FuzzingContext {
+  /// How the harness's compile of an input ended. The raw values match
+  /// `JobOutcome` in swift-fuzzer.cpp; a later case is worse.
+  enum JobOutcome: Int, CaseIterable {
+    case clean = 0
+    case hadErrors = 1
+    case invalidArgs = 2
+    case setupFailed = 3
+
+    var label: String {
+      switch self {
+      case .clean: "no errors"
+      case .hadErrors: "with errors"
+      case .invalidArgs: "rejected arguments"
+      case .setupFailed: "setup failed"
+      }
+    }
+  }
+
+  /// Counts of the inputs that the harness compiled.
+  struct Statistics {
+    var outcomes: [JobOutcome: Int] = [:]
+
+    /// The number of inputs that compiled with each setting and feature, by
+    /// `CompilerArgs.units`.
+    var argumentCounts: [String: Int] = [:]
+  }
+
+  func recordCompile(of input: FuzzerInput, outcome: JobOutcome) {
+    statistics.outcomes[outcome, default: 0] += 1
+    for unit in input.args.units {
+      statistics.argumentCounts[unit, default: 0] += 1
+    }
+    // A crash ends the process without running exit handlers, so the file is
+    // kept up to date during the run.
+    if statistics.outcomes.values.reduce(0, +) % Self.statisticsWriteInterval == 0 {
+      writeStatistics()
+    }
+  }
+
+  /// The statistics as text, or nil before the first compile.
+  var statisticsReport: String? {
+    statistics.report
+  }
+
+  /// The number of compiles after which `recordCompile` rewrites the
+  /// statistics file.
+  static let statisticsWriteInterval = 100
+
+  /// Replaces the statistics file's contents with `statisticsReport`. Does
+  /// nothing without a statistics directory or before the first compile.
+  func writeStatistics() {
+    guard let statisticsPath, let report = statisticsReport else {
+      return
+    }
+    try? report.write(toFile: statisticsPath, atomically: true, encoding: .utf8)
+  }
+
+  /// A path in `directory` that no other fuzzing process uses. Fork mode runs
+  /// many short jobs, so a process ID alone can repeat during a long run.
+  private static func statisticsPath(in directory: String) -> String {
+    let milliseconds = UInt64(Date().timeIntervalSince1970 * 1000)
+    return "\(directory)/swift-fuzzer-stats-\(getpid())-\(milliseconds).txt"
+  }
+}
+
+extension FuzzingContext.Statistics {
+  var report: String? {
+    let total = outcomes.values.reduce(0, +)
+    guard total > 0 else {
+      return nil
+    }
+    func line(_ label: String, _ count: Int) -> String {
+      "  \(label): \(count) (\(String(format: "%.1f", 100 * Double(count) / Double(total)))%)"
+    }
+    var lines = ["swift-fuzzer statistics for \(total) inputs:"]
+    for outcome in FuzzingContext.JobOutcome.allCases {
+      lines.append(line(outcome.label, outcomes[outcome, default: 0]))
+    }
+    lines.append("argument rates:")
+    let sortedCounts = argumentCounts.sorted {
+      $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key
+    }
+    for (unit, count) in sortedCounts {
+      lines.append(line(unit, count))
+    }
+    return lines.joined(separator: "\n") + "\n"
+  }
+}
+
 struct SourceKitRequest: Codable, Hashable {
   enum Kind: String, Codable {
     case complete, cursorInfo
@@ -101,6 +205,9 @@ struct FuzzHeader: Codable {
   var splits: [Int] = []
   var sourceKitRequests: [SourceKitRequest] = []
   var extraArgs: [String] = []
+  /// The arguments that every mutant keeps; the mutator draws the rest. nil
+  /// for an input that no mutation produced, whose `extraArgs` give them.
+  var baseArgs: [String]?
   /// Whether to compile each buffer in its own frontend job with
   /// `-primary-file`, instead of one whole-module job.
   var primaryFileJobs = false
@@ -135,6 +242,7 @@ struct FuzzHeader: Codable {
     static let splits = Self("splits")
     static let sourceKitRequests = Self("sourceKitRequests")
     static let extraArgs = Self("extraArgs")
+    static let baseArgs = Self("baseArgs")
     static let primaryFileJobs = Self("primaryFileJobs")
   }
 
@@ -143,8 +251,9 @@ struct FuzzHeader: Codable {
     self.splits = try container.decodeIfPresent([Int].self, forKey: .splits) ?? []
     self.sourceKitRequests = try container.decodeIfPresent([SourceKitRequest].self, forKey: .sourceKitRequests) ?? []
     self.extraArgs = try container.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
+    self.baseArgs = try container.decodeIfPresent([String].self, forKey: .baseArgs)
     self.primaryFileJobs = try container.decodeIfPresent(Bool.self, forKey: .primaryFileJobs) ?? false
-    let knownKeys: Set<CodingKeys> = [.splits, .sourceKitRequests, .extraArgs, .primaryFileJobs]
+    let knownKeys: Set<CodingKeys> = [.splits, .sourceKitRequests, .extraArgs, .baseArgs, .primaryFileJobs]
     for extraKey in container.allKeys where !knownKeys.contains(extraKey) {
       if let str = try? container.decode(String.self, forKey: extraKey) {
         extraOpts[extraKey.stringValue] = str
@@ -159,6 +268,7 @@ struct FuzzHeader: Codable {
     try container.encode(splits, forKey: .splits)
     try container.encode(sourceKitRequests, forKey: .sourceKitRequests)
     try container.encode(extraArgs, forKey: .extraArgs)
+    try container.encodeIfPresent(baseArgs, forKey: .baseArgs)
     try container.encode(primaryFileJobs, forKey: .primaryFileJobs)
     for (key, value) in extraOpts {
       if let str = value as? String {
@@ -181,63 +291,32 @@ struct FuzzHeader: Codable {
   }
 }
 
-// MARK: - Mutator configuration
-
-extension FuzzHeader {
-  /// Whether `extraArgs` makes the frontend compile every buffer as a library
-  /// file.
-  var parsesAsLibrary: Bool {
-    extraArgs.contains("-parse-as-library")
-  }
-
-  /// The language mode that `extraArgs` selects.
-  var swiftVersion: Parser.SwiftVersion {
-    // The frontend takes the last occurrence of the option.
-    let optionIdx = extraArgs.indices.dropLast().last(where: {
-      extraArgs[$0] == "-language-mode" || extraArgs[$0] == "-swift-version"
-    })
-    guard let optionIdx else {
-      // The frontend's default language mode is 5.
-      return .v5
-    }
-    switch extraArgs[optionIdx + 1].prefix(while: { $0 != "." }) {
-    case "4":
-      return .v4
-    case "5":
-      return .v5
-    default:
-      return .v6
-    }
-  }
-
-  /// The configuration of the mutator for the buffer at `bufferIdx`.
-  func mutatorConfiguration(
-    forBuffer bufferIdx: Int
-  ) -> SyntaxMutator.Configuration {
-    // The frontend compiles buffer 0, main.swift, as the main file unless
-    // -parse-as-library is passed. Every other buffer is a library file.
-    let fileMode: SyntaxMutator.Configuration.FileMode =
-      bufferIdx == 0 && !parsesAsLibrary ? .main : .library
-    return SyntaxMutator.Configuration(
-      swiftVersion: swiftVersion, fileMode: fileMode
-    )
-  }
-}
-
 final class FuzzerInput {
   let header: FuzzHeader
   let headerOffset: Int
   let trees: [SourceFileSyntax]
   let originalText: String
+  /// The arguments that this input compiles with.
+  let args: CompilerArgs
+  /// The arguments that every mutant of this input keeps.
+  let baseArgs: CompilerArgs
+  /// `args` as C strings, for the harness.
   let extraArgs: UnsafeMutableBufferPointer<UnsafeMutablePointer<CChar>>
 
   init(from text: String) {
-    let newText: String
-    (self.trees, self.header, newText) = Self.parse(text)
-    self.headerOffset = text.utf8.count - newText.utf8.count
+    let (header, body) = Self.takeFuzzHeader(text)
+    // The input compiles with its parsed arguments rather than its header's,
+    // so that no input runs with an argument that the parse drops.
+    let args = CompilerArgs(parsing: header.extraArgs)
+    self.header = header
+    self.args = args
+    self.baseArgs = header.baseArgs.map { CompilerArgs(parsing: $0) } ?? args
+    self.trees = Self.parse(body, splits: header.splits, args: args)
+    self.headerOffset = text.utf8.count - body.utf8.count
     self.originalText = text
-    self.extraArgs = .allocate(capacity: header.extraArgs.count)
-    for (idx, arg) in header.extraArgs.enumerated() {
+    let arguments = args.arguments
+    self.extraArgs = .allocate(capacity: arguments.count)
+    for (idx, arg) in arguments.enumerated() {
       self.extraArgs.initializeElement(at: idx, to: arg.withCString { strdup($0) })
     }
   }
@@ -272,22 +351,18 @@ extension FuzzerInput {
   }
 
   private static func parse(
-    _ text: String
-  ) -> ([SourceFileSyntax], FuzzHeader, String) {
-    let (header, text) = takeFuzzHeader(text)
+    _ text: String, splits: [Int], args: CompilerArgs
+  ) -> [SourceFileSyntax] {
     var subtrees: [Substring] = []
     let textUTF8 = text.utf8
-    for range in getBufferSegments(header.splits, range: 0 ..< textUTF8.count) {
+    for range in getBufferSegments(splits, range: 0 ..< textUTF8.count) {
       // Would be quadratic if splits were proportional to length, but that's
       // currently not the case.
       let start = textUTF8.index(textUTF8.startIndex, offsetBy: range.lowerBound)
       let end = textUTF8.index(textUTF8.startIndex, offsetBy: range.upperBound)
       subtrees.append(text[start ..< end])
     }
-    let trees = subtrees.map {
-      Parser.parse(source: String($0), swiftVersion: header.swiftVersion)
-    }
-    return (trees, header, text)
+    return subtrees.map { args.parse(String($0)) }
   }
 
   private static func getTokenOffsets(_ tree: SourceFileSyntax) -> [Int] {
@@ -335,48 +410,6 @@ extension FuzzerInput {
 
     return selected.sorted(by: { ($0.fileIdx, $0.offset) < ($1.fileIdx, $1.offset) })
   }
-
-  private func getRandomExtraArgs(
-    using random: inout some RandomNumberGenerator
-  ) -> [String] {
-    // 70% Swift 6, 25% Swift 5, 5% Swift 4
-    let langMode = switch Int.random(in: 0 ..< 100, using: &random) {
-    case 0 ..< 70: 6
-    case 70 ..< 95: 5
-    default: 4
-    }
-    var result: [String] = []
-    result += ["-language-mode", "\(langMode)"]
-    result.append("-experimental-allow-module-with-compiler-errors")
-    // An input in library mode has no top-level code, so it must stay in
-    // library mode.
-    if header.parsesAsLibrary {
-      result.append("-parse-as-library")
-    }
-    // 50% change to emit each supplementary output.
-    if .random(using: &random) {
-      result += ["-emit-module-path", "/dev/null"]
-    }
-    if .random(using: &random) {
-      result += [
-        "-enable-library-evolution", "-emit-module-interface-path", "/dev/null"
-      ]
-      if .random(using: &random) {
-        result += ["-emit-private-module-interface-path", "/dev/null"]
-      }
-    }
-//    if .random(using: &random) {
-//      result += ["-index-store-path", "%t"]
-//    }
-    if .random(using: &random) {
-      result += [
-        "-cxx-interoperability-mode=default",
-        "-emit-clang-header-min-access", "internal",
-        "-emit-clang-header-path", "/dev/null"
-      ]
-    }
-    return result
-  }
 }
 
 // MARK: - Mutation
@@ -386,27 +419,35 @@ extension FuzzerInput {
   /// input, `seed`, and `maxLength` give the same mutant.
   func mutated(seed: UInt32, maxLength: Int) -> String {
     var random = SyntaxMutator.SeededGenerator(seed: UInt64(seed))
-    var header = self.header
     var buffers = Self.strippingLeadingTrivia(trees)
+    var base = baseArgs
 
-    // 1% chance of splitting or joining file.
-    if Int.random(in: 0 ..< 100, using: &random) == 0 {
-      buffers = Self.splittingOrJoining(buffers, header: header, using: &random)
-    } else {
-      // Choose the arguments first, so the mutant is valid in their language
-      // mode.
-      header.extraArgs = getRandomExtraArgs(using: &random)
+    // 1% split or join files, 10% only draw new arguments, and the rest mutate
+    // code. A mutant with the same code runs a clean input under new
+    // arguments, while a code mutation often adds a type-checking error, after
+    // which SIL and IR options have no effect.
+    let roll = Int.random(in: 0 ..< 100, using: &random)
+    if roll == 0 {
+      buffers = Self.splittingOrJoining(buffers, args: args, using: &random)
+    }
+    // Draw the arguments first, so the mutant is valid in their language mode
+    // and features.
+    let newArgs = drawArgs(for: buffers, using: &random)
+    if roll > 10 {
       let bufferIdx = Int.random(in: buffers.indices, using: &random)
       let mutator = SyntaxMutator(
-        configuration: header.mutatorConfiguration(forBuffer: bufferIdx)
+        configuration: newArgs.mutatorConfiguration(forBuffer: bufferIdx)
       )
       buffers[bufferIdx] = mutator.mutate(
         buffers[bufferIdx],
         maxOutputBytes: maxBufferLength(bufferIdx, maxLength: maxLength),
         using: &random
       ).tree
+      base = base.keepingParserFeatures(of: newArgs, neededBy: buffers[bufferIdx])
     }
-    return Self.encode(buffers, header: header, using: &random)
+    return Self.encode(
+      buffers, header: header, baseArgs: base, args: newArgs, using: &random
+    )
   }
 
   /// A mutant of this input that splices code from a buffer of `donor` into
@@ -416,14 +457,13 @@ extension FuzzerInput {
     with donor: FuzzerInput, seed: UInt32, maxLength: Int
   ) -> String {
     var random = SyntaxMutator.SeededGenerator(seed: UInt64(seed))
-    var header = self.header
     var buffers = Self.strippingLeadingTrivia(trees)
 
-    header.extraArgs = getRandomExtraArgs(using: &random)
+    let newArgs = drawArgs(for: buffers, using: &random)
     let bufferIdx = Int.random(in: buffers.indices, using: &random)
     let donorTree = donor.trees[Int.random(in: donor.trees.indices, using: &random)]
     let mutator = SyntaxMutator(
-      configuration: header.mutatorConfiguration(forBuffer: bufferIdx)
+      configuration: newArgs.mutatorConfiguration(forBuffer: bufferIdx)
     )
     buffers[bufferIdx] = mutator.crossOver(
       buffers[bufferIdx],
@@ -431,7 +471,24 @@ extension FuzzerInput {
       maxOutputBytes: maxBufferLength(bufferIdx, maxLength: maxLength),
       using: &random
     ).tree
-    return Self.encode(buffers, header: header, using: &random)
+    let base = baseArgs.keepingParserFeatures(
+      of: newArgs, neededBy: buffers[bufferIdx]
+    )
+    return Self.encode(
+      buffers, header: header, baseArgs: base, args: newArgs, using: &random
+    )
+  }
+
+  /// The arguments of a mutant with `buffers`: `baseArgs`, plus a draw from
+  /// the standard menu without the drawn features that would give one of
+  /// `buffers` parse errors.
+  private func drawArgs(
+    for buffers: [SourceFileSyntax],
+    using random: inout some RandomNumberGenerator
+  ) -> CompilerArgs {
+    baseArgs.drawing(
+      context: .init(bufferCount: buffers.count), using: &random
+    ).droppingParserFeatures(notIn: baseArgs, thatBreak: buffers)
   }
 
   /// The size of the buffer at `bufferIdx` that keeps this input at
@@ -459,13 +516,16 @@ extension FuzzerInput {
     return text.utf8.last == UInt8(ascii: "\n") ? text : text + "\n"
   }
 
-  /// The input that holds `buffers`, with new splits and SourceKit requests in
-  /// `header`.
+  /// The input that holds `buffers` and compiles with `args`, with new splits
+  /// and SourceKit requests in `header`.
   private static func encode(
     _ buffers: [SourceFileSyntax], header: FuzzHeader,
+    baseArgs: CompilerArgs, args: CompilerArgs,
     using random: inout some RandomNumberGenerator
   ) -> String {
     var header = header
+    header.baseArgs = baseArgs.arguments
+    header.extraArgs = args.arguments
     // A mutation can give the first token leading trivia again.
     let buffers = strippingLeadingTrivia(buffers)
     let texts = buffers.map(bufferText)
@@ -495,15 +555,16 @@ extension FuzzerInput {
 // MARK: - Splitting and joining
 
 extension FuzzerInput {
-  /// Splits a single buffer in two, or joins multiple buffers into one.
-  /// Returns `buffers` when a split would give a buffer parse errors.
+  /// Splits a single buffer in two, or joins multiple buffers into one, which
+  /// parse with `args`. Returns `buffers` when a split would give a buffer
+  /// parse errors.
   private static func splittingOrJoining(
-    _ buffers: [SourceFileSyntax], header: FuzzHeader,
+    _ buffers: [SourceFileSyntax], args: CompilerArgs,
     using random: inout some RandomNumberGenerator
   ) -> [SourceFileSyntax] {
     guard buffers.count == 1 else {
       let joined = buffers.map(bufferText).joined()
-      return [Parser.parse(source: joined, swiftVersion: header.swiftVersion)]
+      return [args.parse(joined)]
     }
     let file = buffers[0]
     let items = Array(file.statements)
@@ -517,7 +578,7 @@ extension FuzzerInput {
     var firstMovableIdx = items.endIndex
     while firstMovableIdx > items.startIndex,
           canMoveToLibraryFile(
-            items[firstMovableIdx - 1], parsesAsLibrary: header.parsesAsLibrary
+            items[firstMovableIdx - 1], parsesAsLibrary: args.parsesAsLibrary
           ) {
       firstMovableIdx -= 1
     }
@@ -537,9 +598,7 @@ extension FuzzerInput {
     )
     // Parse the text, so the new trees have correct positions. A moved item
     // that followed a ';' on the same line has no newline before it.
-    let split = [kept, moved].map {
-      Parser.parse(source: bufferText($0), swiftVersion: header.swiftVersion)
-    }
+    let split = [kept, moved].map { args.parse(bufferText($0)) }
     return split.contains(where: \.hasError) ? buffers : split
   }
 
@@ -650,7 +709,39 @@ public func swift_Fuzzing_getExtraArgs(
 public func swift_Fuzzing_createFuzzingContext(
   _ maxLength: Int
 ) -> UnsafeMutableRawPointer {
-  Unmanaged.passRetained(FuzzingContext(maxLength: maxLength)).toOpaque()
+  // Fork mode deletes each job's log, so the statistics that the harness
+  // prints at exit are lost unless they also go to a file.
+  let statisticsDirectory = ProcessInfo.processInfo.environment["SWIFT_FUZZER_STATS_DIR"]
+  let context = FuzzingContext(
+    maxLength: maxLength, statisticsDirectory: statisticsDirectory
+  )
+  return Unmanaged.passRetained(context).toOpaque()
+}
+
+@_cdecl("swift_Fuzzing_recordCompile")
+public func swift_Fuzzing_recordCompile(
+  _ rawContext: UnsafeMutableRawPointer, _ rawInput: UnsafeMutableRawPointer,
+  _ rawOutcome: Int
+) {
+  let context = Unmanaged<FuzzingContext>.fromOpaque(rawContext).takeUnretainedValue()
+  let input = Unmanaged<FuzzerInput>.fromOpaque(rawInput).takeUnretainedValue()
+  guard let outcome = FuzzingContext.JobOutcome(rawValue: rawOutcome) else {
+    return
+  }
+  context.recordCompile(of: input, outcome: outcome)
+}
+
+/// Prints the statistics to stderr, and writes them to the statistics file if
+/// `SWIFT_FUZZER_STATS_DIR` was set.
+@_cdecl("swift_Fuzzing_printStatistics")
+public func swift_Fuzzing_printStatistics(
+  _ rawContext: UnsafeMutableRawPointer
+) {
+  let context = Unmanaged<FuzzingContext>.fromOpaque(rawContext).takeUnretainedValue()
+  if let report = context.statisticsReport {
+    FileHandle.standardError.write(Data(report.utf8))
+  }
+  context.writeStatistics()
 }
 
 @_cdecl("swift_Fuzzing_mutateSyntax")

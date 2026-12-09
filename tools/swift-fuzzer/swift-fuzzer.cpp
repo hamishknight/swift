@@ -26,6 +26,7 @@
 #include "swift/Frontend/PrintingDiagnosticConsumer.h"
 #include "swift/FrontendTool/FrontendTool.h"
 
+#include <algorithm>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -65,9 +66,23 @@ bool swift_Fuzzing_getPrimaryFileJobs(void *_Nonnull Input);
 const char * const* swift_Fuzzing_getExtraArgs(void *_Nonnull input,
                                                ssize_t *_Nonnull outCount);
 
+void swift_Fuzzing_recordCompile(void *_Nonnull Context, void *_Nonnull Input,
+                                 ssize_t Outcome);
+
+void swift_Fuzzing_printStatistics(void *_Nonnull Context);
+
 } // extern "C"
 
 enum class SourceKitRequestKind : uint8_t { Complete = 0, CursorInfo = 1 };
+
+/// How the compile of an input ended. The values match
+/// `FuzzingContext.JobOutcome` in Fuzzing.swift; a later case is worse.
+enum class JobOutcome : uint8_t {
+  Clean = 0,
+  HadErrors = 1,
+  InvalidArgs = 2,
+  SetupFailed = 3,
+};
 
 using namespace swift;
 
@@ -195,6 +210,10 @@ extern "C" int LLVMFuzzerInitialize(int *_argc, const char ***_argv) {
   llvm::errs() << "]\n";
 
   FuzzingContext = swift_Fuzzing_createFuzzingContext(maxLen);
+  // libFuzzer ends a run with exit(), so each fuzzing process prints its
+  // statistics once. Set SWIFT_FUZZER_STATS_DIR to also get one file per
+  // process, which fork mode needs because it deletes each job's log.
+  atexit([] { swift_Fuzzing_printStatistics(FuzzingContext); });
 
   if (argc > 2 && strcmp(argv[1], "test") == 0) {
     if (argc > 3 && strcmp(argv[3], "-dump-inputs") == 0) {
@@ -263,9 +282,8 @@ doSourceKitRequest(SourceKitRequestKind Kind, size_t Offset,
   }
 }
 
-/// Runs a single frontend job. Returns false if the compiler instance could not
-/// be set up.
-static bool
+/// Runs a single frontend job.
+static JobOutcome
 performFrontendJob(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> FS,
                    llvm::ArrayRef<const char *> Args) {
   CompilerInstance Instance;
@@ -275,17 +293,21 @@ performFrontendJob(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> FS,
   PDC.setFormattingStyle(DiagnosticOptions::FormattingStyle::Swift);
   Instance.addDiagnosticConsumer(&PDC);
 
+  // A failed parse can leave the invocation half-configured, so the compile
+  // would not use all of the input's arguments.
   CompilerInvocation Invocation;
-  Invocation.parseArgs(Args, Instance.getDiags(), nullptr, {},
-                       MainExecutablePath);
+  if (Invocation.parseArgs(Args, Instance.getDiags(), nullptr, {},
+                           MainExecutablePath))
+    return JobOutcome::InvalidArgs;
 
   std::string Err;
   if (Instance.setup(Invocation, Err))
-    return false;
+    return JobOutcome::SetupFailed;
 
   int CompileRet = 0;
   performCompile(Instance, CompileRet, /*observer*/ nullptr, Args);
-  return true;
+  return Instance.getDiags().hadAnyError() ? JobOutcome::HadErrors
+                                           : JobOutcome::Clean;
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *_Data, size_t Size) {
@@ -364,16 +386,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *_Data, size_t Size) {
   // inspection target instead.
   auto InvokArgs = getInvocationArgs(std::nullopt);
 
+  JobOutcome Outcome = JobOutcome::Clean;
   if (swift_Fuzzing_getPrimaryFileJobs(FuzzInput)) {
     for (size_t Idx = 0; Idx < InputBuffers.size(); Idx++) {
       llvm::errs() << "compiling primary file " << InputBuffers[Idx].first
                    << "\n";
-      if (!performFrontendJob(FS, getInvocationArgs(Idx)))
-        return -1;
+      Outcome = std::max(Outcome, performFrontendJob(FS, getInvocationArgs(Idx)));
+      if (Outcome >= JobOutcome::InvalidArgs)
+        break;
     }
-  } else if (!performFrontendJob(FS, InvokArgs)) {
-    return -1;
+  } else {
+    Outcome = performFrontendJob(FS, InvokArgs);
   }
+  swift_Fuzzing_recordCompile(FuzzingContext, FuzzInput, (ssize_t)Outcome);
+  // Returning -1 keeps the input out of the corpus.
+  if (Outcome >= JobOutcome::InvalidArgs)
+    return -1;
 
   // Make sure we don't re-use any cached ASTs across inputs.
   if (NumSourceKitReqs > 0)
