@@ -300,8 +300,10 @@ final class FuzzerInput {
   let args: CompilerArgs
   /// The arguments that every mutant of this input keeps.
   let baseArgs: CompilerArgs
-  /// `args` as C strings, for the harness.
-  let extraArgs: UnsafeMutableBufferPointer<UnsafeMutablePointer<CChar>>
+  /// `args.jobArguments` as C strings, for the harness's compile jobs.
+  let extraArgs: CArguments
+  /// The arguments of a SourceKit request, as C strings.
+  let sourceKitRequestArgs: CArguments
 
   init(from text: String) {
     let (header, body) = Self.takeFuzzHeader(text)
@@ -314,17 +316,29 @@ final class FuzzerInput {
     self.trees = Self.parse(body, splits: header.splits, args: args)
     self.headerOffset = text.utf8.count - body.utf8.count
     self.originalText = text
-    let arguments = args.arguments
-    self.extraArgs = .allocate(capacity: arguments.count)
-    for (idx, arg) in arguments.enumerated() {
-      self.extraArgs.initializeElement(at: idx, to: arg.withCString { strdup($0) })
-    }
+    self.extraArgs = CArguments(args.jobArguments)
+    self.sourceKitRequestArgs = CArguments(args.sourceKitRequestArguments)
   }
-  deinit {
-    for arg in extraArgs {
-      free(arg)
+}
+
+extension FuzzerInput {
+  /// Arguments as C strings, which the harness reads while the owner lives.
+  struct CArguments: ~Copyable {
+    let pointers: UnsafeMutableBufferPointer<UnsafeMutablePointer<CChar>>
+
+    init(_ arguments: [String]) {
+      pointers = .allocate(capacity: arguments.count)
+      for (idx, arg) in arguments.enumerated() {
+        pointers.initializeElement(at: idx, to: arg.withCString { strdup($0) })
+      }
     }
-    extraArgs.deallocate()
+
+    deinit {
+      for arg in pointers {
+        free(arg)
+      }
+      pointers.deallocate()
+    }
   }
 }
 
@@ -539,9 +553,9 @@ extension FuzzerInput {
     header.sourceKitRequests = getSourceKitRequests(
       offsets: buffers.map(getTokenOffsets), using: &random
     )
-    // Always use primary-file jobs for multi-file inputs, they find the most
-    // interesting cases.
-    header.primaryFileJobs = buffers.count > 1
+    // Always use primary-file jobs for multi-file compile jobs, they find the
+    // most interesting cases.
+    header.primaryFileJobs = args.usesPrimaryFileJobs(bufferCount: buffers.count)
 
     var result = ""
     header.asTrivia.write(to: &result)
@@ -701,8 +715,19 @@ public func swift_Fuzzing_getExtraArgs(
   _ rawInput: UnsafeMutableRawPointer, _ outCount: UnsafeMutablePointer<Int>
 ) -> UnsafePointer<UnsafeMutablePointer<CChar>> {
   let input = Unmanaged<FuzzerInput>.fromOpaque(rawInput).takeUnretainedValue()
-  outCount.pointee = input.extraArgs.count
-  return .init(input.extraArgs.baseAddress!)
+  outCount.pointee = input.extraArgs.pointers.count
+  return .init(input.extraArgs.pointers.baseAddress!)
+}
+
+/// The arguments that the harness adds for SourceKit requests, in place of
+/// the extra arguments.
+@_cdecl("swift_Fuzzing_getSourceKitRequestArgs")
+public func swift_Fuzzing_getSourceKitRequestArgs(
+  _ rawInput: UnsafeMutableRawPointer, _ outCount: UnsafeMutablePointer<Int>
+) -> UnsafePointer<UnsafeMutablePointer<CChar>> {
+  let input = Unmanaged<FuzzerInput>.fromOpaque(rawInput).takeUnretainedValue()
+  outCount.pointee = input.sourceKitRequestArgs.pointers.count
+  return .init(input.sourceKitRequestArgs.pointers.baseAddress!)
 }
 
 @_cdecl("swift_Fuzzing_createFuzzingContext")

@@ -225,12 +225,22 @@ void SwiftLangSupport::codeCompleteFrontend(
   PrintingDiagnosticConsumer PDC;
   CompilerInstance tmpInstance;
 
+  // Set up the invocation as a completion request does, which makes `buffer`
+  // the only primary file and drops outputs, sanitizers and LLVM options.
+  SmallVector<const char *, 32> FrontendArgs = {"-frontend"};
+  FrontendArgs.append(Args.begin(), Args.end());
   CompilerInvocation Invocation;
-  Invocation.parseArgs(Args, tmpInstance.getDiags(), nullptr, {},
-                       SwiftExecutablePath);
+  std::string Error;
+  if (getASTManager()->initCompilerInvocation(
+          Invocation, FrontendArgs, FrontendOptions::ActionType::Typecheck,
+          tmpInstance.getDiags(), buffer->getBufferIdentifier(), FileSystem,
+          Error)) {
+    llvm::errs() << "cannot set up code completion: " << Error << "\n";
+    return;
+  }
 
   getIDEInspectionInstance()->codeComplete(
-      Invocation, Args, FileSystem, newBuffer.get(), Offset, &PDC,
+      Invocation, FrontendArgs, FileSystem, buffer, Offset, &PDC,
       CompletionContext, CancellationFlag, [&](auto) {});
 }
 

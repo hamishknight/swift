@@ -25,6 +25,9 @@
 #include "swift/Frontend/Frontend.h"
 #include "swift/Frontend/PrintingDiagnosticConsumer.h"
 #include "swift/FrontendTool/FrontendTool.h"
+#include "llvm/Support/VirtualOutputBackend.h"
+#include "llvm/Support/VirtualOutputBackends.h"
+#include "llvm/Support/VirtualOutputFile.h"
 
 #include <algorithm>
 #include <math.h>
@@ -65,6 +68,10 @@ bool swift_Fuzzing_getPrimaryFileJobs(void *_Nonnull Input);
 
 const char * const* swift_Fuzzing_getExtraArgs(void *_Nonnull input,
                                                ssize_t *_Nonnull outCount);
+
+const char *const *
+swift_Fuzzing_getSourceKitRequestArgs(void *_Nonnull input,
+                                      ssize_t *_Nonnull outCount);
 
 void swift_Fuzzing_recordCompile(void *_Nonnull Context, void *_Nonnull Input,
                                  ssize_t Outcome);
@@ -282,12 +289,67 @@ doSourceKitRequest(SourceKitRequestKind Kind, size_t Offset,
   }
 }
 
+/// An output backend that keeps each output in an in-memory file system.
+class InMemoryOutputBackend final : public llvm::vfs::OutputBackend {
+  llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> FS;
+
+  class File final : public llvm::vfs::OutputFileImpl {
+    llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> FS;
+    std::string Path;
+    SmallString<0> Contents;
+    llvm::raw_svector_ostream OS{Contents};
+
+  public:
+    File(llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> FS,
+         StringRef Path)
+        : FS(std::move(FS)), Path(Path.str()) {}
+
+    llvm::Error keep() override {
+      FS->addFile(Path, /*ModificationTime=*/0,
+                  llvm::MemoryBuffer::getMemBufferCopy(Contents, Path));
+      return llvm::Error::success();
+    }
+    llvm::Error discard() override { return llvm::Error::success(); }
+    llvm::raw_pwrite_stream &getOS() override { return OS; }
+  };
+
+protected:
+  llvm::IntrusiveRefCntPtr<llvm::vfs::OutputBackend>
+  cloneImpl() const override {
+    return llvm::makeIntrusiveRefCnt<InMemoryOutputBackend>(FS);
+  }
+
+  llvm::Expected<std::unique_ptr<llvm::vfs::OutputFileImpl>>
+  createFileImpl(StringRef Path,
+                 std::optional<llvm::vfs::OutputConfig> Config) override {
+    return std::make_unique<File>(FS, Path);
+  }
+
+public:
+  explicit InMemoryOutputBackend(
+      llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> FS)
+      : FS(std::move(FS)) {}
+};
+
 /// Runs a single frontend job.
 static JobOutcome
 performFrontendJob(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> FS,
                    llvm::ArrayRef<const char *> Args) {
+  // Outputs go to memory, where the frontend can read one back, e.g. to check
+  // the reference dependencies, without touching disk. Each job has its own
+  // layer, because InMemoryFileSystem never replaces a file, and the jobs of
+  // one input write to the same paths.
+  auto OutputFS = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+  auto JobFS = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(FS);
+  JobFS->pushOverlay(OutputFS);
+
   CompilerInstance Instance;
-  Instance.getSourceMgr().setFileSystem(FS);
+  Instance.getSourceMgr().setFileSystem(JobFS);
+  Instance.setOutputBackend(llvm::vfs::makeFilteringOutputBackend(
+      llvm::makeIntrusiveRefCnt<InMemoryOutputBackend>(OutputFS),
+      [](StringRef Path, std::optional<llvm::vfs::OutputConfig>) {
+        return Path != "/dev/null";
+      }));
 
   PrintingDiagnosticConsumer PDC;
   PDC.setFormattingStyle(DiagnosticOptions::FormattingStyle::Swift);
@@ -363,12 +425,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *_Data, size_t Size) {
   ssize_t numExtraArgs = 0;
   const char *const *extraArgs = swift_Fuzzing_getExtraArgs(FuzzInput,
                                                             &numExtraArgs);
+  ssize_t numSourceKitArgs = 0;
+  const char *const *sourceKitArgs =
+      swift_Fuzzing_getSourceKitRequestArgs(FuzzInput, &numSourceKitArgs);
 
-  auto getInvocationArgs = [&](std::optional<size_t> PrimaryIdx) {
+  auto getInvocationArgs = [&](std::optional<size_t> PrimaryIdx,
+                               ArrayRef<const char *> InputArgs) {
     std::vector<const char *> Args(ArgsBuffer.begin(), ArgsBuffer.end());
     if (ArgsBuffer.empty()) {
-      // Without '-o', the IR is written to stdout.
-      Args.insert(Args.end(), {"-emit-ir", "-o", "/dev/null"});
+      // The input's arguments give the action; '-o' discards its main output.
+      Args.insert(Args.end(), {"-o", "/dev/null"});
     }
 
     for (auto [Idx, Input] : llvm::enumerate(InputBuffers)) {
@@ -376,27 +442,29 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *_Data, size_t Size) {
         Args.push_back("-primary-file");
       Args.push_back(Input.first.c_str());
     }
-    for (auto i = 0; i < numExtraArgs; i++)
-      Args.push_back(extraArgs[i]);
-
+    Args.insert(Args.end(), InputArgs.begin(), InputArgs.end());
     return Args;
   };
+  ArrayRef<const char *> CompileArgs(extraArgs, numExtraArgs);
 
-  // No primary file here: SourceKit selects the request's buffer as the IDE
-  // inspection target instead.
-  auto InvokArgs = getInvocationArgs(std::nullopt);
+  // No primary file here: codeCompleteFrontend makes the request's buffer the
+  // primary file, as sourcekitd does.
+  auto SourceKitArgs = getInvocationArgs(
+      std::nullopt, ArrayRef<const char *>(sourceKitArgs, numSourceKitArgs));
 
   JobOutcome Outcome = JobOutcome::Clean;
   if (swift_Fuzzing_getPrimaryFileJobs(FuzzInput)) {
     for (size_t Idx = 0; Idx < InputBuffers.size(); Idx++) {
       llvm::errs() << "compiling primary file " << InputBuffers[Idx].first
                    << "\n";
-      Outcome = std::max(Outcome, performFrontendJob(FS, getInvocationArgs(Idx)));
+      Outcome = std::max(
+          Outcome, performFrontendJob(FS, getInvocationArgs(Idx, CompileArgs)));
       if (Outcome >= JobOutcome::InvalidArgs)
         break;
     }
   } else {
-    Outcome = performFrontendJob(FS, InvokArgs);
+    Outcome =
+        performFrontendJob(FS, getInvocationArgs(std::nullopt, CompileArgs));
   }
   swift_Fuzzing_recordCompile(FuzzingContext, FuzzInput, (ssize_t)Outcome);
   // Returning -1 keeps the input out of the corpus.
@@ -411,7 +479,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *_Data, size_t Size) {
     ssize_t Kind, Offset, BufferIdx;
     swift_Fuzzing_getSourceKitRequest(FuzzInput, i, &Kind, &Offset, &BufferIdx);
     doSourceKitRequest((SourceKitRequestKind)Kind, Offset, FS,
-                       InputBuffers[BufferIdx].second.get(), InvokArgs);
+                       InputBuffers[BufferIdx].second.get(), SourceKitArgs);
   }
 
   return 0;

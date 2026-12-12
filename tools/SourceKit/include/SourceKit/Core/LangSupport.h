@@ -1071,7 +1071,8 @@ public:
                             SourceKitCancellationToken CancellationToken,
                             IndexToStoreReceiver Receiver) = 0;
 
-  /// Completion, but with frontend args.
+  /// Completion, but with frontend args. As in a completion request, the
+  /// buffer becomes the only primary file, and the args' outputs are dropped.
   virtual void codeCompleteFrontend(
       llvm::ArrayRef<const char *> Args,
       llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> FileSystem,

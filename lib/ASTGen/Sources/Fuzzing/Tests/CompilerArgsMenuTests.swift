@@ -86,15 +86,19 @@ import Testing
 
   // MARK: - Conditions
 
-  @Test func multiFileInputsDrawNoWholeModuleOutputs() {
+  @Test func primaryFileJobsDrawNoWholeModuleOutputs() {
     let wholeModuleOnly: [CompilerArgs.Setting] = [
-      .moduleInterface, .privateModuleInterface, .packageModuleInterface, .clangHeader, .clangHeaderMinAccess, .tbd,
-      .apiDescriptor, .abiDescriptor, .defaultCMO, .crossModuleOptimization,
+      .emitModulePath, .moduleSourceInfo, .moduleDoc, .moduleInterface, .privateModuleInterface,
+      .packageModuleInterface, .clangHeader, .clangHeaderMinAccess, .tbd, .apiDescriptor, .abiDescriptor, .defaultCMO,
+      .crossModuleOptimization,
     ]
-    #expect(Self.multiFileDraws.first { args in wholeModuleOnly.contains { args.settings[$0] != nil } } == nil)
+    let primaryFileDraws = Self.multiFileDraws.filter { $0.usesPrimaryFileJobs(bufferCount: 2) }
+    let multiFileModuleDraws = Self.multiFileDraws.filter { !$0.usesPrimaryFileJobs(bufferCount: 2) }
+    #expect(primaryFileDraws.first { args in wholeModuleOnly.contains { args.settings[$0] != nil } } == nil)
     for setting in wholeModuleOnly {
       #expect(Self.singleFileDraws.contains { $0.settings[setting] != nil }, "\(setting) is never drawn")
     }
+    #expect(multiFileModuleDraws.contains { $0.settings[.moduleSourceInfo] != nil })
   }
 
   @Test func singleFileInputsDrawNoReferenceDependencies() {
@@ -110,16 +114,18 @@ import Testing
     #expect(drawsWithSetting.first { !rule.isMet($0) } == nil)
   }
 
-  @Test func mainFilesDrawNoLazyTypecheck() {
+  @Test func mainFilesDrawLazyTypecheckOnlyInIndexPreparation() {
     let mainFileDraws = Self.singleFileDraws + Self.multiFileDraws
-    #expect(mainFileDraws.first { $0.settings[.lazyTypecheck] != nil } == nil)
+    let lazyDraws = mainFileDraws.filter { $0.settings[.lazyTypecheck] != nil }
+    #expect(!lazyDraws.isEmpty)
+    #expect(lazyDraws.allSatisfy { $0.jobKind == .indexPreparation })
   }
 
-  @Test func libraryFilesDrawLazyTypecheckWithItsRate() {
-    let draws = CompilerArgs(parsing: ["-parse-as-library"]).draws(count: 20000, bufferCount: 1)
-    let share = Double(draws.count { $0.settings[.lazyTypecheck] != nil }) / Double(draws.count)
-    // Library evolution (0.40) times the conditional draw (0.375).
-    #expect(abs(share - 0.15) <= 0.02, "share \(share)")
+  @Test func onlyLibraryFilesDrawInstallAPI() {
+    let mainFileDraws = Self.singleFileDraws + Self.multiFileDraws
+    #expect(mainFileDraws.first { $0.jobKind == .installAPI } == nil)
+    #expect(Self.libraryFileDraws.contains { $0.jobKind == .installAPI && $0.settings[.lazyTypecheck] != nil })
+    #expect(Self.libraryFileDraws.contains { $0.jobKind == .installAPI && $0.settings[.lazyTypecheck] == nil })
   }
 
   @Test func upcomingFeaturesThatMode6EnablesAreNotDrawnInMode6() {
@@ -163,37 +169,80 @@ extension CompilerArgsMenuTests {
   }
 
   private static let rules = [
-    Rule(.lazyTypecheck, "lazy type-checking needs library evolution and -parse-as-library") {
+    Rule(.lazyTypecheck, "lazy type-checking runs in index preparation, or in InstallAPI with library evolution") {
+      $0.jobKind == .indexPreparation || ($0.jobKind == .installAPI && $0.settings[.libraryEvolution] != nil)
+    },
+    Rule(.allowErrors, "only index preparation allows errors") { $0.jobKind == .indexPreparation },
+    Rule(.skipNonExportableDecls, "skipping non-exportable decls needs lazy type-checking, and testing off to index") {
+      $0.settings[.lazyTypecheck] != nil && ($0.jobKind == .installAPI || $0.settings[.enableTesting] == nil)
+    },
+    Rule(.skipNonInlinableFunctionBodies, "InstallAPI needs library evolution and -parse-as-library") {
       $0.settings[.libraryEvolution] != nil && $0.parsesAsLibrary
     },
-    Rule(.moduleInterface, "the interface needs library evolution and a language mode") {
+    Rule(.mode, "the menu draws -emit-ir for a compile job") { $0.settings[.mode] == ["-emit-ir"] },
+    Rule(.emitModule, "an emit-module job has no mode, and writes source info and an ABI descriptor") {
+      $0.settings[.mode] == nil && $0.settings[.moduleSourceInfo] != nil && $0.settings[.abiDescriptor] != nil
+    },
+    Rule(.emitModulePath, "a module path is drawn for a compile job, with source info, doc, and an ABI descriptor") {
+      $0.jobKind == .compile && $0.settings[.moduleSourceInfo] != nil && $0.settings[.moduleDoc] != nil
+        && $0.settings[.abiDescriptor] != nil
+    },
+    Rule(.moduleInterface, "the interface needs library evolution and a language mode, and has the private one") {
       $0.settings[.libraryEvolution] != nil && $0.settings[.languageMode] != nil
+        && $0.settings[.privateModuleInterface] != nil
     },
     Rule(.privateModuleInterface, "the private interface needs the interface") {
       $0.settings[.moduleInterface] != nil
     },
-    Rule(.packageModuleInterface, "the package interface needs library evolution and a package name") {
-      $0.settings[.libraryEvolution] != nil && $0.settings[.packageName] != nil
+    Rule(.packageName, "a package name with the interface comes with the package interface") {
+      $0.settings[.moduleInterface] == nil || $0.settings[.packageModuleInterface] != nil
+    },
+    Rule(.packageModuleInterface, "the package interface needs the interface and a package name") {
+      $0.settings[.moduleInterface] != nil && $0.settings[.packageName] != nil
     },
     Rule(.strictConcurrency, "-strict-concurrency= needs a mode below 6") { $0.swiftVersion != .v6 },
     Rule(.clangHeaderMinAccess, "the clang header access level needs the clang header") {
       $0.settings[.clangHeader] != nil
     },
-    Rule(.moduleSourceInfo, "source info needs the module path") { $0.settings[.emitModulePath] != nil },
-    Rule(.moduleDoc, "module doc needs the module path") { $0.settings[.emitModulePath] != nil },
-    Rule(.abiDescriptor, "the ABI descriptor needs the module path") { $0.settings[.emitModulePath] != nil },
-    Rule(.defaultCMO, "default CMO needs no library evolution") { $0.settings[.libraryEvolution] == nil },
-    Rule(.crossModuleOptimization, "CMO needs no library evolution") { $0.settings[.libraryEvolution] == nil },
-    Rule(.layoutStringValueWitnesses, "layout strings need their feature") {
-      $0.hasFeature("LayoutStringValueWitnesses")
+    Rule(.clangHeader, "the clang header needs a module") { $0.writesModule },
+    Rule(.moduleSourceInfo, "source info needs a module") { $0.writesModule },
+    Rule(.moduleDoc, "the module doc needs a module, and InstallAPI writes none") {
+      $0.writesModule && $0.jobKind != .installAPI
+    },
+    Rule(.abiDescriptor, "the ABI descriptor needs a module, and is empty without library evolution") {
+      $0.writesModule && ($0.settings[.libraryEvolution] != nil || $0.settings[.emptyABIDescriptor] != nil)
+    },
+    Rule(.defaultCMO, "default CMO needs an optimized compile job without library evolution or aggressive CMO") {
+      $0.jobKind == .compile && $0.isOptimized && $0.settings[.libraryEvolution] == nil
+        && $0.settings[.crossModuleOptimization] == nil
+    },
+    Rule(.crossModuleOptimization, "CMO needs a compile job without library evolution or a TBD") {
+      $0.jobKind == .compile && $0.settings[.libraryEvolution] == nil && $0.settings[.tbd] == nil
+    },
+    Rule(.layoutStringValueWitnesses, "layout strings come with instantiation and both features") {
+      $0.settings[.layoutStringValueWitnessesInstantiation] != nil && $0.hasFeature("LayoutStringValueWitnesses")
+        && $0.hasFeature("LayoutStringValueWitnessesInstantiation")
     },
     Rule(.profileGenerate, "-profile-generate comes with coverage mapping") {
       $0.settings[.profileCoverageMapping] != nil
     },
-    Rule(.tbd, "the TBD comes with an install name") { $0.settings[.tbdInstallName] != nil },
+    Rule(.tbd, "the TBD comes with an install name, and index preparation writes none") {
+      $0.settings[.tbdInstallName] != nil && $0.jobKind != .indexPreparation
+    },
     Rule(.sanitizer, "address and thread sanitizers are exclusive") { args in
       let sanitizers = args.settings[.sanitizer]?.joined() ?? ""
       return !(sanitizers.contains("address") && sanitizers.contains("thread"))
+    },
+    Rule(.implicitDynamic, "implicit dynamic comes with the other preview flags, at -Onone, without a sanitizer") {
+      $0.settings[.privateImports] != nil && $0.settings[.dynamicReplacementChaining] != nil
+        && $0.settings[.previousImplementationCalls] != nil && !$0.isOptimized && $0.settings[.sanitizer] == nil
+    },
+    Rule(.conditionalRuntimeRecords, "conditional runtime records come with the hermetic seal flags") {
+      $0.settings[.llvmVFE] != nil && $0.settings[.llvmWME] != nil && $0.settings[.internalizeAtLink] != nil
+        && $0.settings[.libraryEvolution] == nil
+    },
+    Rule(.debugInfo, "debug info at -Onone comes with anonymous context mangled names") {
+      $0.isOptimized || $0.settings[.anonymousContextMangledNames] != nil
     },
   ]
 }
@@ -214,17 +263,30 @@ extension CompilerArgsMenuTests {
   private static let rates = [
     Rate(unit: "-O", share: 0.50),
     Rate(unit: "-enable-sil-opaque-values", share: 0.70),
-    Rate(unit: "-emit-module-interface-path /dev/null", share: 0.30),
-    Rate(unit: "-emit-clang-header-path /dev/null", share: 0.39),
+    // Library evolution (0.40), a module (0.70 * 0.50 + 0.30), and the conditional draw (0.75).
+    Rate(unit: "-emit-module-interface-path /dev/null", share: 0.195),
+    Rate(unit: "-emit-clang-header-path /dev/null", share: 0.25),
     Rate(unit: "-language-mode 6", share: 0.55),
     Rate(unit: "-strict-concurrency=complete", share: 0.10),
-    Rate(unit: "-experimental-allow-module-with-compiler-errors", share: 0.80),
+    Rate(unit: "-emit-ir", share: 0.70),
+    Rate(unit: "-emit-module", share: 0.30),
+    Rate(unit: "-experimental-allow-module-with-compiler-errors", share: 0.20),
+    Rate(unit: "-experimental-lazy-typecheck", share: 0.18),
+    Rate(unit: "-enable-default-cmo", share: 0.05),
+    Rate(unit: "-enable-implicit-dynamic", share: 0.05),
+    Rate(unit: "-enable-llvm-vfe", share: 0.03),
+    Rate(unit: "-enable-experimental-feature ParserASTGen", share: 0.25),
   ]
 }
 
 // MARK: - Test helpers
 
 extension CompilerArgs {
+  /// Whether the job writes a module, if the harness runs it as a whole-module job.
+  fileprivate var writesModule: Bool {
+    jobKind != .compile || settings[.emitModulePath] != nil
+  }
+
   /// A draw from the standard menu for each seed in `0..<count`.
   fileprivate func draws(count: Int, bufferCount: Int) -> [CompilerArgs] {
     (0..<count).map { seed in

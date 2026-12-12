@@ -55,7 +55,8 @@ import Testing
   @Test func seedRunsWithoutDroppedArgs() {
     let input = FuzzerInput(from: Self.seedText)
     #expect(input.args.arguments == ["-language-mode", "5", "-module-name", "main"])
-    #expect(input.extraArgs.map { String(cString: $0) } == input.args.arguments)
+    #expect(input.extraArgs.pointers.map { String(cString: $0) } == input.args.jobArguments)
+    #expect(input.sourceKitRequestArgs.pointers.map { String(cString: $0) } == input.args.sourceKitRequestArguments)
   }
 
   @Test func mutantUsesItsHeaderBaseArgs() {
@@ -96,6 +97,19 @@ import Testing
     #expect(mutants.allSatisfy { $0.args.includes(parent.baseArgs) })
     #expect(mutants.contains { $0.args.settings[.optimization] == nil })
     #expect(mutants.contains { !$0.args.hasFeature("Lifetimes") })
+  }
+
+  @Test func onlyMultiFileCompileJobsUsePrimaryFiles() throws {
+    // Two buffers: "struct A {}\n" is 12 bytes.
+    let parent = FuzzerInput(from: #"// {"splits":[12]}"# + "\nstruct A {}\nstruct B {}\n")
+    try #require(parent.trees.count == 2)
+    let mutants = parent.mutants(count: 200)
+    for mutant in mutants {
+      let usesPrimaryFiles = mutant.trees.count > 1 && mutant.args.jobKind == .compile
+      #expect(mutant.header.primaryFileJobs == usesPrimaryFiles)
+    }
+    #expect(mutants.contains { $0.trees.count > 1 && $0.header.primaryFileJobs })
+    #expect(mutants.contains { $0.trees.count > 1 && $0.args.jobKind != .compile })
   }
 
   @Test func crossoverKeepsRecipientBase() {

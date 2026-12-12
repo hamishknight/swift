@@ -39,6 +39,16 @@ extension CompilerArgs.Menu {
       self.init([Choice(weight, setting, tokens)], when: conditions)
     }
 
+    /// An entry with one alternative that sets several settings and features, picked with probability `weight`.
+    init(
+      _ weight: Double,
+      settings: [CompilerArgs.Setting: [String]],
+      features: [CompilerArgs.Feature] = [],
+      when conditions: [Condition] = []
+    ) {
+      self.init([Choice(weight, settings: settings, features: features)], when: conditions)
+    }
+
     /// An entry that enables `feature` with probability `weight`.
     init(_ weight: Double, _ feature: CompilerArgs.Feature) {
       self.init([Choice(weight, features: [feature])])
@@ -73,7 +83,20 @@ extension CompilerArgs.Menu {
 
   /// A requirement on the arguments drawn so far, or on the input.
   enum Condition {
-    case singleFile, multiFile
+    /// The harness runs one job with every buffer and no primary file.
+    case wholeModuleJob
+
+    /// The harness runs a `-primary-file` job for each buffer.
+    case primaryFileJobs
+
+    case jobKind(CompilerArgs.JobKind)
+    case notJobKind(CompilerArgs.JobKind)
+
+    /// The job writes a whole module: it is an emit-module job, or a whole-module compile job with
+    /// `-emit-module-path`.
+    case emitsModule
+
+    case optimized, unoptimized
     case has(CompilerArgs.Setting)
     case lacks(CompilerArgs.Setting)
     case languageModeBelow6
@@ -110,8 +133,15 @@ extension CompilerArgs.Menu.Entry {
 extension CompilerArgs.Menu.Condition {
   func holds(for args: CompilerArgs, in context: CompilerArgs.Menu.Context) -> Bool {
     switch self {
-    case .singleFile: context.bufferCount == 1
-    case .multiFile: context.bufferCount > 1
+    case .wholeModuleJob: !args.usesPrimaryFileJobs(bufferCount: context.bufferCount)
+    case .primaryFileJobs: args.usesPrimaryFileJobs(bufferCount: context.bufferCount)
+    case .jobKind(let kind): args.jobKind == kind
+    case .notJobKind(let kind): args.jobKind != kind
+    case .emitsModule:
+      !args.usesPrimaryFileJobs(bufferCount: context.bufferCount)
+        && (args.jobKind != .compile || args.settings[.emitModulePath] != nil)
+    case .optimized: args.isOptimized
+    case .unoptimized: !args.isOptimized
     case .has(let setting): args.settings[setting] != nil
     case .lacks(let setting): args.settings[setting] == nil
     case .languageModeBelow6: args.swiftVersion != .v6
@@ -158,9 +188,13 @@ extension CompilerArgs {
 extension CompilerArgs.Menu {
   /// The menu that every mutation draws from.
   ///
+  /// Combinations of arguments follow what the production build systems produce, so that a crash is one that users
+  /// can hit. Arguments that no build system produces, such as experimental features and frontend testing flags, are
+  /// still drawn, because they check features before they are on by default.
+  ///
   /// Each weight is chosen so that the share of mutants that run an argument matches the plan's rate for it. An
-  /// entry with a condition draws with rate / P(condition), e.g. lazy type-checking runs in 15% of mutants, and
-  /// library evolution in 40%, so it draws with 0.375.
+  /// entry with a condition draws with rate / P(condition), e.g. the hermetic seal flags run in 3% of mutants, and
+  /// library evolution is off in 60%, so they draw with 0.05.
   static let standard = Self(entries: [
     // The language mode comes first, because a later condition reads it.
     Entry([
@@ -180,6 +214,13 @@ extension CompilerArgs.Menu {
       Choice(0.03, .debugInfo, "-gline-tables-only"),
       Choice(0.03, .debugInfo, "-gdwarf-types"),
     ]),
+    // The driver adds this to every job with debug info at -Onone.
+    Entry(
+      1,
+      .anonymousContextMangledNames,
+      "-enable-anonymous-context-mangled-names",
+      when: [.has(.debugInfo), .unoptimized]
+    ),
     Entry([
       Choice(0.04, .sanitizer, "-sanitize=address"),
       Choice(0.03, .sanitizer, "-sanitize=thread"),
@@ -189,35 +230,91 @@ extension CompilerArgs.Menu {
     // NewMoveChecker (0.10) forces opaque values on, so 0.10 + 0.90 * 0.67 = 0.70 of mutants run with them.
     Entry(0.67, .opaqueValues, "-enable-sil-opaque-values"),
 
-    // Outputs. The module interface, the clang header, and the descriptors are only written in whole-module jobs,
-    // which single-file inputs get.
-    Entry(0.50, .emitModulePath, "-emit-module-path", "/dev/null"),
+    // The job kind. The harness's -o names an emit-module job's module, as in the driver's emit-module job. Library
+    // evolution comes first, because InstallAPI needs it.
     Entry(0.40, .libraryEvolution, "-enable-library-evolution"),
     Entry(
-      0.75,
-      .moduleInterface,
-      "-emit-module-interface-path",
-      "/dev/null",
-      when: [.singleFile, .has(.libraryEvolution)]
+      0.05,
+      settings: [
+        .emitModule: ["-emit-module"],
+        .skipNonInlinableFunctionBodies: ["-experimental-skip-non-inlinable-function-bodies"],
+      ],
+      when: [.has(.libraryEvolution), .has(.parseAsLibrary), .lacks(.mode)]
+    ),
+    Entry([
+      Choice(0.70, .mode, "-emit-ir"),
+      Choice(
+        0.10,
+        settings: [
+          .emitModule: ["-emit-module"],
+          .skipNonInlinableFunctionBodiesWithoutTypes: [
+            "-experimental-skip-non-inlinable-function-bodies-without-types"
+          ],
+        ]
+      ),
+      Choice(
+        0.20,
+        settings: [
+          .emitModule: ["-emit-module"],
+          .skipAllFunctionBodies: ["-experimental-skip-all-function-bodies"],
+          .allowErrors: ["-experimental-allow-module-with-compiler-errors"],
+          .emptyABIDescriptor: ["-empty-abi-descriptor"],
+        ]
+      ),
+    ]),
+    // Index preparation type-checks lazily unless the target turns it off, and skips non-exportable decls unless the
+    // target enables testing. InstallAPI type-checks lazily only when the target opts in.
+    Entry(0.10, .enableTesting, "-enable-testing"),
+    Entry(
+      0.90,
+      settings: [
+        .lazyTypecheck: ["-experimental-lazy-typecheck"],
+        .skipNonExportableDecls: ["-experimental-skip-non-exportable-decls"],
+      ],
+      when: [.jobKind(.indexPreparation), .lacks(.enableTesting)]
+    ),
+    Entry(
+      0.90,
+      .lazyTypecheck,
+      "-experimental-lazy-typecheck",
+      when: [.jobKind(.indexPreparation), .has(.enableTesting)]
     ),
     Entry(
       0.50,
-      .privateModuleInterface,
-      "-emit-private-module-interface-path",
-      "/dev/null",
-      when: [.singleFile, .has(.moduleInterface)]
+      settings: [
+        .lazyTypecheck: ["-experimental-lazy-typecheck"],
+        .skipNonExportableDecls: ["-experimental-skip-non-exportable-decls"],
+      ],
+      when: [.jobKind(.installAPI)]
+    ),
+
+    // Outputs. The driver gives a -primary-file job none of the module's outputs, so a compile job only writes them
+    // as a whole-module job.
+    Entry(0.50, .emitModulePath, "-emit-module-path", "/dev/null", when: [.jobKind(.compile), .wholeModuleJob]),
+    // The driver writes the source info and the doc with every module. InstallAPI skips the doc.
+    Entry(1, .moduleSourceInfo, "-emit-module-source-info-path", "/dev/null", when: [.emitsModule]),
+    Entry(1, .moduleDoc, "-emit-module-doc-path", "/dev/null", when: [.emitsModule, .notJobKind(.installAPI)]),
+    // The driver writes the private interface with the public one, and the package interface too when the module has
+    // a package name.
+    Entry(
+      0.75,
+      settings: [
+        .moduleInterface: ["-emit-module-interface-path", "/dev/null"],
+        .privateModuleInterface: ["-emit-private-module-interface-path", "/dev/null"],
+      ],
+      when: [.emitsModule, .has(.libraryEvolution)]
     ),
     Entry(0.20, .packageName, "-package-name", "Pkg"),
     Entry(
-      0.30,
+      1,
       .packageModuleInterface,
       "-emit-package-module-interface-path",
       "/dev/null",
-      when: [.singleFile, .has(.libraryEvolution), .has(.packageName)]
+      when: [.has(.moduleInterface), .has(.packageName)]
     ),
     Entry(0.45, .cxxInterop, "-cxx-interoperability-mode=default"),
-    Entry(0.80, .clangHeader, "-emit-clang-header-path", "/dev/null", when: [.singleFile, .has(.cxxInterop)]),
-    Entry(0.05, .clangHeader, "-emit-clang-header-path", "/dev/null", when: [.singleFile, .lacks(.cxxInterop)]),
+    Entry(0.80, .clangHeader, "-emit-clang-header-path", "/dev/null", when: [.emitsModule, .has(.cxxInterop)]),
+    Entry(0.05, .clangHeader, "-emit-clang-header-path", "/dev/null", when: [.emitsModule, .lacks(.cxxInterop)]),
     Entry(
       [
         Choice(0.70, .clangHeaderMinAccess, "-emit-clang-header-min-access", "internal"),
@@ -226,69 +323,106 @@ extension CompilerArgs.Menu {
       when: [.has(.clangHeader)]
     ),
     // Writing a TBD without an install name aborts in TBDGen.cpp; every test that writes one passes an install name.
+    // InstallAPI writes a TBD for a dylib, and index preparation never writes one.
     Entry(
-      [
-        Choice(
-          0.10,
-          settings: [.tbd: ["-emit-tbd-path", "/dev/null"], .tbdInstallName: ["-tbd-install_name", "main"]]
-        )
-      ],
-      when: [.singleFile]
+      0.80,
+      settings: [.tbd: ["-emit-tbd-path", "/dev/null"], .tbdInstallName: ["-tbd-install_name", "main"]],
+      when: [.jobKind(.installAPI)]
     ),
-    // Reference dependencies are per primary file, so only multi-file inputs write them.
-    Entry(0.30, .referenceDependencies, "-emit-reference-dependencies-path", "/dev/null", when: [.multiFile]),
-    Entry(0.10, .moduleSourceInfo, "-emit-module-source-info-path", "/dev/null", when: [.has(.emitModulePath)]),
-    Entry(0.10, .moduleDoc, "-emit-module-doc-path", "/dev/null", when: [.has(.emitModulePath)]),
-    Entry(0.05, .apiDescriptor, "-emit-api-descriptor-path", "/dev/null", when: [.singleFile]),
     Entry(
       0.10,
-      .abiDescriptor,
-      "-emit-abi-descriptor-path",
-      "/dev/null",
-      when: [.singleFile, .has(.emitModulePath)]
+      settings: [.tbd: ["-emit-tbd-path", "/dev/null"], .tbdInstallName: ["-tbd-install_name", "main"]],
+      when: [.emitsModule, .notJobKind(.indexPreparation)]
     ),
+    // Reference dependencies are per primary file. An asserts build reads the graph back after writing it, which fails
+    // for /dev/null. The harness keeps outputs in memory, so this path never reaches disk.
+    Entry(
+      0.30,
+      .referenceDependencies,
+      "-emit-reference-dependencies-path",
+      "/tmp/swift-fuzzer/primary.swiftdeps",
+      when: [.primaryFileJobs]
+    ),
+    Entry(0.05, .apiDescriptor, "-emit-api-descriptor-path", "/dev/null", when: [.emitsModule]),
+    // On Darwin, the driver writes an ABI descriptor with every module, and an empty one without library evolution.
+    Entry(
+      1,
+      settings: [
+        .abiDescriptor: ["-emit-abi-descriptor-path", "/dev/null"],
+        .emptyABIDescriptor: ["-empty-abi-descriptor"],
+      ],
+      when: [.emitsModule, .lacks(.libraryEvolution)]
+    ),
+    Entry(1, .abiDescriptor, "-emit-abi-descriptor-path", "/dev/null", when: [.emitsModule]),
 
     // SIL and IRGen options.
-    Entry(0.10, .enableTesting, "-enable-testing"),
-    Entry(0.05, .implicitDynamic, "-enable-implicit-dynamic"),
+    // Xcode previews pass these four flags together, only at -Onone and without the thread sanitizer. The condition
+    // excludes every sanitizer, because the menu draws them as one setting.
+    Entry(
+      0.18,
+      settings: [
+        .implicitDynamic: ["-enable-implicit-dynamic"],
+        .privateImports: ["-enable-private-imports"],
+        .dynamicReplacementChaining: ["-enable-dynamic-replacement-chaining"],
+        .previousImplementationCalls: ["-disable-previous-implementation-calls-in-dynamic-replacements"],
+      ],
+      when: [.unoptimized, .lacks(.sanitizer)]
+    ),
     Entry(0.05, .exclusivity, "-enforce-exclusivity=unchecked"),
     Entry(0.05, .actorDataRaceChecks, "-enable-actor-data-race-checks"),
     Entry(0.03, .assumeSingleThreaded, "-assume-single-threaded"),
     Entry(0.03, .lexicalLifetimes, "-enable-lexical-lifetimes=false"),
     Entry(0.03, .copyPropagation, "-enable-copy-propagation"),
-    // Cross-module optimization only runs in a whole-module job of a non-resilient module.
-    Entry(0.083, .defaultCMO, "-enable-default-cmo", when: [.singleFile, .lacks(.libraryEvolution)]),
+    // Cross-module optimization only runs in a whole-module job of a non-resilient module. Aggressive CMO with a TBD
+    // is an error in FrontendTool.cpp.
     Entry(
-      0.083,
+      0.12,
       .crossModuleOptimization,
       "-cross-module-optimization",
-      when: [.singleFile, .lacks(.libraryEvolution)]
+      when: [.jobKind(.compile), .wholeModuleJob, .lacks(.libraryEvolution), .lacks(.tbd)]
+    ),
+    // The driver adds default CMO to an optimized compile job, unless the job has aggressive CMO.
+    Entry(
+      0.18,
+      .defaultCMO,
+      "-enable-default-cmo",
+      when: [
+        .jobKind(.compile), .wholeModuleJob, .optimized, .lacks(.libraryEvolution), .lacks(.crossModuleOptimization),
+      ]
     ),
     Entry(0.03, .typeLayout, "-enable-type-layout"),
-    // IRGen only uses layout strings when the feature is on too.
-    Entry([
-      Choice(
-        0.03,
-        settings: [.layoutStringValueWitnesses: ["-enable-layout-string-value-witnesses"]],
-        features: [.experimental("LayoutStringValueWitnesses")]
-      )
-    ]),
+    // Swift Build's layout string setting passes both flags and both features.
+    Entry(
+      0.03,
+      settings: [
+        .layoutStringValueWitnesses: ["-enable-layout-string-value-witnesses"],
+        .layoutStringValueWitnessesInstantiation: ["-enable-layout-string-value-witnesses-instantiation"],
+      ],
+      features: [.experimental("LayoutStringValueWitnesses"), .experimental("LayoutStringValueWitnessesInstantiation")]
+    ),
     Entry(0.03, .reflectionMetadata, "-disable-reflection-metadata"),
-    Entry(0.03, .conditionalRuntimeRecords, "-conditional-runtime-records"),
-    Entry(0.03, .llvmVFE, "-enable-llvm-vfe"),
-    Entry(0.03, .llvmWME, "-enable-llvm-wme"),
+    // The driver expands -experimental-hermetic-seal-at-link to these four flags, and rejects it with library
+    // evolution.
+    Entry(
+      0.05,
+      settings: [
+        .llvmVFE: ["-enable-llvm-vfe"],
+        .llvmWME: ["-enable-llvm-wme"],
+        .conditionalRuntimeRecords: ["-conditional-runtime-records"],
+        .internalizeAtLink: ["-internalize-at-link"],
+      ],
+      when: [.lacks(.libraryEvolution)]
+    ),
     Entry(0.02, .moveInoutStackProtector, "-enable-move-inout-stack-protector"),
     Entry(0.02, .stackProtector, "-disable-stack-protector"),
     Entry(0.02, .calleeAllocatedCoroABI, "-disable-callee-allocated-coro-abi"),
-    Entry([
-      Choice(
-        0.05,
-        settings: [
-          .profileGenerate: ["-profile-generate"],
-          .profileCoverageMapping: ["-profile-coverage-mapping"],
-        ]
-      )
-    ]),
+    Entry(
+      0.05,
+      settings: [
+        .profileGenerate: ["-profile-generate"],
+        .profileCoverageMapping: ["-profile-coverage-mapping"],
+      ]
+    ),
 
     // Language features. A feature that gates syntax or an attribute only changes inputs that use it, so it can have
     // a high weight.
@@ -305,6 +439,8 @@ extension CompilerArgs.Menu {
     Entry(0.10, .experimental("FullTypedThrows")),
     Entry(0.10, .experimental("OnceFunctions")),
     Entry(0.10, .experimental("NewMoveChecker")),
+    // ASTGen replaces the C++ parser for every input, so the C++ parser sees the other 75% of mutants.
+    Entry(0.25, .experimental("ParserASTGen")),
     Entry(
       [
         "SameElementRequirements", "ExtendedSpecializedAttribute", "Reparenting", "ScopeRestrictions",
@@ -338,15 +474,5 @@ extension CompilerArgs.Menu {
     Entry(0.10, .availabilityChecking, "-disable-availability-checking"),
     // lit passes this to every test; without it the frontend never runs typo correction.
     Entry(0.25, .typoCorrection, "-typo-correction-limit", "10"),
-    // The frontend ignores lazy type-checking without library evolution. It also never type-checks a main file's
-    // top-level code, which SILGen then crashes on (compiler_crashers/SILGenFunction-emitIgnoredExpr-9a271f.swift),
-    // so only inputs whose files are all library files get it.
-    Entry(
-      0.375,
-      .lazyTypecheck,
-      "-experimental-lazy-typecheck",
-      when: [.has(.libraryEvolution), .has(.parseAsLibrary)]
-    ),
-    Entry(0.80, .allowErrors, "-experimental-allow-module-with-compiler-errors"),
   ])
 }

@@ -327,6 +327,77 @@ import Testing
     try #require(buffer.hasError)
     #expect(base.keepingParserFeatures(of: drawn, neededBy: buffer) == base)
   }
+  // MARK: - Job kinds
+
+  @Test func jobKindFollowsActionAndBodySkipping() {
+    #expect(CompilerArgs(parsing: ["-O"]).jobKind == .compile)
+    #expect(CompilerArgs(parsing: ["-experimental-skip-all-function-bodies"]).jobKind == .compile)
+    #expect(CompilerArgs(parsing: ["-emit-module"]).jobKind == .emitModule)
+    // With a mode flag, -emit-module only adds a module output.
+    #expect(CompilerArgs(parsing: ["-emit-ir", "-emit-module"]).jobKind == .compile)
+    #expect(
+      CompilerArgs(parsing: ["-emit-module", "-experimental-skip-non-inlinable-function-bodies-without-types"]).jobKind
+        == .emitModule
+    )
+    #expect(
+      CompilerArgs(parsing: ["-emit-module", "-experimental-skip-non-inlinable-function-bodies"]).jobKind == .installAPI
+    )
+    // The frontend skips the most that any of the flags asks for.
+    #expect(
+      CompilerArgs(parsing: [
+        "-emit-module", "-experimental-skip-all-function-bodies",
+        "-experimental-skip-non-inlinable-function-bodies-without-types",
+      ]).jobKind == .indexPreparation
+    )
+  }
+
+  @Test func lastModeFlagWins() {
+    let args = CompilerArgs(parsing: ["-emit-silgen", "-typecheck"])
+    #expect(args.settings[.mode] == ["-typecheck"])
+    #expect(args.unknown.isEmpty)
+  }
+
+  @Test func jobsWithoutActionEmitIR() {
+    #expect(CompilerArgs(parsing: ["-O"]).jobArguments == ["-O", "-emit-ir"])
+    #expect(CompilerArgs(parsing: ["-emit-silgen"]).jobArguments == ["-emit-silgen"])
+    #expect(CompilerArgs(parsing: ["-emit-module"]).jobArguments == ["-emit-module"])
+  }
+
+  @Test func keepsEverySkipFlag() {
+    let arguments = [
+      "-experimental-skip-all-function-bodies", "-experimental-skip-non-inlinable-function-bodies",
+      "-experimental-skip-non-inlinable-function-bodies-without-types",
+    ]
+    #expect(Set(CompilerArgs(parsing: arguments).arguments) == Set(arguments))
+  }
+
+  @Test func onlyMultiFileCompileJobsUsePrimaryFiles() {
+    #expect(!CompilerArgs().usesPrimaryFileJobs(bufferCount: 1))
+    #expect(CompilerArgs().usesPrimaryFileJobs(bufferCount: 2))
+    #expect(!CompilerArgs(parsing: ["-emit-module"]).usesPrimaryFileJobs(bufferCount: 2))
+  }
+
+  // MARK: - SourceKit requests
+
+  @Test func sourceKitRequestsDropJobKindAndOutputs() {
+    let args = CompilerArgs(parsing: [
+      "-language-mode", "6", "-emit-module", "-experimental-skip-all-function-bodies", "-experimental-lazy-typecheck",
+      "-experimental-skip-non-exportable-decls", "-experimental-allow-module-with-compiler-errors",
+      "-empty-abi-descriptor", "-emit-module-source-info-path", "/dev/null", "-emit-abi-descriptor-path", "/dev/null",
+      "-emit-clang-header-path", "/dev/null", "-enable-library-evolution", "-module-name", "main",
+    ])
+    #expect(
+      args.sourceKitRequestArguments == [
+        "-language-mode", "6", "-typecheck", "-enable-library-evolution", "-empty-abi-descriptor",
+        "-experimental-allow-module-with-compiler-errors", "-module-name", "main",
+      ]
+    )
+  }
+
+  @Test func sourceKitRequestsAlwaysTypecheckAndAllowErrors() {
+    let args = CompilerArgs(parsing: ["-O", "-emit-ir"])
+    #expect(args.sourceKitRequestArguments == ["-O", "-typecheck", "-experimental-allow-module-with-compiler-errors"])
+  }
 }
 
 // MARK: - Test helpers

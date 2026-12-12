@@ -34,16 +34,21 @@ struct CompilerArgs: Hashable {
 extension CompilerArgs {
   /// An argument, or a group of arguments of which the frontend uses one, that the mutator recognizes.
   enum Setting: CaseIterable, Hashable {
-    case languageMode, optimization, debugInfo, sanitizer, opaqueValues
+    case languageMode, optimization, debugInfo, anonymousContextMangledNames, sanitizer, opaqueValues
+
+    case mode, emitModule, skipAllFunctionBodies, skipNonInlinableFunctionBodies
+    case skipNonInlinableFunctionBodiesWithoutTypes, skipNonExportableDecls
 
     case emitModulePath, libraryEvolution, moduleInterface, privateModuleInterface, packageName
     case packageModuleInterface, cxxInterop, clangHeader, clangHeaderMinAccess, tbd, tbdInstallName,
       referenceDependencies
-    case moduleSourceInfo, moduleDoc, apiDescriptor, abiDescriptor
+    case moduleSourceInfo, moduleDoc, apiDescriptor, abiDescriptor, emptyABIDescriptor
 
-    case enableTesting, implicitDynamic, exclusivity, actorDataRaceChecks, assumeSingleThreaded, lexicalLifetimes
+    case enableTesting, implicitDynamic, privateImports, dynamicReplacementChaining, previousImplementationCalls
+    case exclusivity, actorDataRaceChecks, assumeSingleThreaded, lexicalLifetimes
     case copyPropagation, defaultCMO, crossModuleOptimization, typeLayout, layoutStringValueWitnesses
-    case reflectionMetadata, conditionalRuntimeRecords, llvmVFE, llvmWME, moveInoutStackProtector, stackProtector
+    case layoutStringValueWitnessesInstantiation, reflectionMetadata, conditionalRuntimeRecords, llvmVFE, llvmWME
+    case internalizeAtLink, moveInoutStackProtector, stackProtector
     case calleeAllocatedCoroABI, profileGenerate, profileCoverageMapping
 
     case defaultIsolation, strictConcurrency, strictMemorySafety, availabilityChecking, typoCorrection
@@ -78,8 +83,23 @@ extension CompilerArgs.Setting {
     case .languageMode: .separate(["-language-mode", "-swift-version"])
     case .optimization: .flag(["-Onone", "-O", "-Osize", "-Ounchecked"])
     case .debugInfo: .flag(["-g", "-gline-tables-only", "-gdwarf-types", "-gnone"])
+    case .anonymousContextMangledNames: .flag(["-enable-anonymous-context-mangled-names"])
     case .sanitizer: .joined("-sanitize")
     case .opaqueValues: .flag(["-enable-sil-opaque-values", "-disable-sil-opaque-values"])
+    // The frontend's mode flags that compile the inputs. The frontend uses the last mode flag.
+    case .mode:
+      .flag([
+        "-emit-ir", "-emit-irgen", "-emit-object", "-c", "-emit-assembly", "-S", "-emit-bc", "-emit-sil",
+        "-emit-silgen", "-emit-silgen-ossa", "-emit-lowered-sil", "-emit-sib", "-emit-sibgen", "-parse",
+        "-resolve-imports", "-typecheck", "-dump-parse", "-dump-ast", "-print-ast",
+      ])
+    // Not a mode flag: with a mode flag, it adds a module output.
+    case .emitModule: .flag(["-emit-module"])
+    case .skipAllFunctionBodies: .flag(["-experimental-skip-all-function-bodies"])
+    case .skipNonInlinableFunctionBodies: .flag(["-experimental-skip-non-inlinable-function-bodies"])
+    case .skipNonInlinableFunctionBodiesWithoutTypes:
+      .flag(["-experimental-skip-non-inlinable-function-bodies-without-types"])
+    case .skipNonExportableDecls: .flag(["-experimental-skip-non-exportable-decls"])
     case .emitModulePath: .separate(["-emit-module-path"])
     case .libraryEvolution: .flag(["-enable-library-evolution"])
     case .moduleInterface: .separate(["-emit-module-interface-path"])
@@ -97,8 +117,12 @@ extension CompilerArgs.Setting {
     case .moduleDoc: .separate(["-emit-module-doc-path"])
     case .apiDescriptor: .separate(["-emit-api-descriptor-path"])
     case .abiDescriptor: .separate(["-emit-abi-descriptor-path"])
+    case .emptyABIDescriptor: .flag(["-empty-abi-descriptor"])
     case .enableTesting: .flag(["-enable-testing"])
     case .implicitDynamic: .flag(["-enable-implicit-dynamic"])
+    case .privateImports: .flag(["-enable-private-imports"])
+    case .dynamicReplacementChaining: .flag(["-enable-dynamic-replacement-chaining"])
+    case .previousImplementationCalls: .flag(["-disable-previous-implementation-calls-in-dynamic-replacements"])
     case .exclusivity: .joined("-enforce-exclusivity")
     case .actorDataRaceChecks: .flag(["-enable-actor-data-race-checks", "-disable-actor-data-race-checks"])
     case .assumeSingleThreaded: .flag(["-assume-single-threaded"])
@@ -108,10 +132,12 @@ extension CompilerArgs.Setting {
     case .crossModuleOptimization: .flag(["-cross-module-optimization"])
     case .typeLayout: .flag(["-enable-type-layout", "-disable-type-layout"])
     case .layoutStringValueWitnesses: .flag(["-enable-layout-string-value-witnesses"])
+    case .layoutStringValueWitnessesInstantiation: .flag(["-enable-layout-string-value-witnesses-instantiation"])
     case .reflectionMetadata: .flag(["-disable-reflection-metadata", "-reflection-metadata-for-debugger-only"])
     case .conditionalRuntimeRecords: .flag(["-conditional-runtime-records"])
     case .llvmVFE: .flag(["-enable-llvm-vfe"])
     case .llvmWME: .flag(["-enable-llvm-wme"])
+    case .internalizeAtLink: .flag(["-internalize-at-link"])
     case .moveInoutStackProtector: .flag(["-enable-move-inout-stack-protector"])
     case .stackProtector: .flag(["-disable-stack-protector", "-enable-stack-protector"])
     case .calleeAllocatedCoroABI: .flag(["-disable-callee-allocated-coro-abi", "-enable-callee-allocated-coro-abi"])
@@ -135,6 +161,88 @@ extension CompilerArgs.Setting {
       return nil
     }
     self = setting
+  }
+}
+
+// MARK: - Job kinds
+
+extension CompilerArgs {
+  /// The kind of frontend job that the arguments run.
+  enum JobKind: Hashable {
+    /// A job with a mode flag, such as `-emit-ir`: a whole-module job for one buffer, or a `-primary-file` job per
+    /// buffer.
+    case compile
+
+    /// The emit-module job of an incremental build, which writes the module and its supplementary outputs.
+    case emitModule
+
+    /// The emit-module job of an index preparation build, which Xcode and SourceKit-LSP run before they index.
+    case indexPreparation
+
+    /// The emit-module job of an InstallAPI build.
+    case installAPI
+  }
+
+  var jobKind: JobKind {
+    guard settings[.emitModule] != nil, settings[.mode] == nil else {
+      return .compile
+    }
+    if settings[.skipAllFunctionBodies] != nil {
+      return .indexPreparation
+    }
+    if settings[.skipNonInlinableFunctionBodies] != nil {
+      return .installAPI
+    }
+    return .emitModule
+  }
+
+  /// The arguments of the harness's compile jobs: these arguments, plus `-emit-ir` if they have no action.
+  var jobArguments: [String] {
+    guard settings[.mode] == nil && settings[.emitModule] == nil else {
+      return arguments
+    }
+    // Only an input that no mutation produced lacks an action, because the menu always draws one.
+    var result = self
+    result.settings[.mode] = ["-emit-ir"]
+    return result.arguments
+  }
+
+  /// Whether the harness compiles each of `bufferCount` buffers in its own `-primary-file` job.
+  func usesPrimaryFileJobs(bufferCount: Int) -> Bool {
+    // An emit-module job has no primary file.
+    bufferCount > 1 && jobKind == .compile
+  }
+
+  /// Whether the optimization level is not `-Onone`.
+  var isOptimized: Bool {
+    settings[.optimization].map { $0 != ["-Onone"] } ?? false
+  }
+}
+
+// MARK: - SourceKit requests
+
+extension CompilerArgs {
+  /// The settings that a SourceKit request never has.
+  // SourceKit-LSP and Swift Build remove the job kind's flags from a target's arguments, and sourcekitd drops every
+  // output.
+  private static let settingsNotInSourceKitRequests: Set<Setting> = [
+    .emitModule, .skipAllFunctionBodies, .skipNonInlinableFunctionBodies, .skipNonInlinableFunctionBodiesWithoutTypes,
+    .skipNonExportableDecls, .lazyTypecheck, .emitModulePath, .moduleInterface, .privateModuleInterface,
+    .packageModuleInterface, .clangHeader, .clangHeaderMinAccess, .tbd, .tbdInstallName, .referenceDependencies,
+    .moduleSourceInfo, .moduleDoc, .apiDescriptor, .abiDescriptor,
+  ]
+
+  /// These arguments as a SourceKit request in the same target gets them. They always type-check and allow errors.
+  var sourceKitRequestArguments: [String] {
+    var result = self
+    for setting in Self.settingsNotInSourceKitRequests {
+      result.settings[setting] = nil
+    }
+    // sourcekitd turns a request's driver arguments into a -typecheck job.
+    result.settings[.mode] = ["-typecheck"]
+    // SourceKit-LSP and Swift Build take a request's arguments from the index preparation build.
+    result.settings[.allowErrors] = ["-experimental-allow-module-with-compiler-errors"]
+    return result.arguments
   }
 }
 
