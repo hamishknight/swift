@@ -105,8 +105,8 @@ struct CompileTimeoutTests {
         from: inputDir,
         to: OutputDir(outputDir, categorized: false),
         otherInputs: [], toolchain: toolchain, quickMode: quickMode,
-        deleteInputs: true, reprocess: false, ignoreExisting: true,
-        fileIssues: false, frontendArgs: [], checkOnly: true
+        deleteInputs: true, reprocess: false, reduceReprocessedArgs: false,
+        ignoreExisting: true, fileIssues: false, frontendArgs: [], checkOnly: true
       )
       let (crashers, signatures, timeouts) = try await reproducers.getAllNewCrashers(for: [input])
       #expect(crashers.isEmpty)
@@ -140,8 +140,8 @@ struct CompileTimeoutTests {
         from: nil,
         to: OutputDir(outputDir, categorized: false),
         otherInputs: [], toolchain: toolchain, quickMode: false,
-        deleteInputs: false, reprocess: false, ignoreExisting: true,
-        fileIssues: false, frontendArgs: [], checkOnly: false
+        deleteInputs: false, reprocess: false, reduceReprocessedArgs: false,
+        ignoreExisting: true, fileIssues: false, frontendArgs: [], checkOnly: false
       )
       let candidate = PotentialCrasher.typecheck(try FuzzerInput(from: input))
       #expect(try await reproducers.checkCrash(of: candidate) == nil)

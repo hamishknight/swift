@@ -67,6 +67,14 @@ struct ReduceCommand: AsyncParsableCommand {
 
   @Flag(
     help: """
+      With --reprocess, also remove the arguments and solver limits each \
+      reproducer doesn't need to crash
+      """
+  )
+  var reduceArgs: Bool = false
+
+  @Flag(
+    help: """
       Ignore any existing reproducers in the target directory, producing new
       reproducers
       """
@@ -147,6 +155,9 @@ extension ReduceCommand {
     guard timeout > 0 else {
       throw ValidationError("--timeout must be a positive number of seconds")
     }
+    guard !reduceArgs || reprocess else {
+      throw ValidationError("--reduce-args requires --reprocess")
+    }
   }
 
   func run() async throws {
@@ -168,9 +179,10 @@ extension ReduceCommand {
       quickMode: quick,
       deleteInputs: deleteInputs,
       reprocess: reprocess,
+      reduceReprocessedArgs: reduceArgs,
       ignoreExisting: ignoreExisting,
       fileIssues: fileIssues,
-      frontendArgs: frontendArgs.map { .value($0) },
+      frontendArgs: frontendArgs,
       checkOnly: checkOnly
     ).process()
   }

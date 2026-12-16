@@ -30,6 +30,7 @@ public actor ProcessReproducers {
   let deleteInputs: Bool
 
   let reprocess: Bool
+  let reduceReprocessedArgs: Bool
   let ignoreExisting: Bool
   let fileIssues: Bool
   let frontendArgs: [Command.Argument]
@@ -38,8 +39,9 @@ public actor ProcessReproducers {
   public init(
     from inputDir: AbsolutePath?, to outputDir: OutputDir,
     otherInputs: [AbsolutePath], toolchain: Toolchain, quickMode: Bool,
-    deleteInputs: Bool, reprocess: Bool, ignoreExisting: Bool, fileIssues: Bool,
-    frontendArgs: [Command.Argument], checkOnly: Bool
+    deleteInputs: Bool, reprocess: Bool, reduceReprocessedArgs: Bool,
+    ignoreExisting: Bool, fileIssues: Bool, frontendArgs: [String],
+    checkOnly: Bool
   ) throws {
     self.toolchain = toolchain
     self.inputDir = inputDir
@@ -53,9 +55,10 @@ public actor ProcessReproducers {
     self.quickMode = quickMode
     self.deleteInputs = deleteInputs
     self.reprocess = reprocess
+    self.reduceReprocessedArgs = reduceReprocessedArgs
     self.ignoreExisting = ignoreExisting
     self.fileIssues = fileIssues
-    self.frontendArgs = frontendArgs
+    self.frontendArgs = Reproducer.Options.parseFrontendArgs(frontendArgs)
     self.checkOnly = checkOnly
   }
 
@@ -165,9 +168,17 @@ public actor ProcessReproducers {
             let logMsg = "found: \(repro)"
             log.info(logMsg)
           }
+          var reducedArgs = false
+          if self.reduceReprocessedArgs, let reduced = try await self.reduceArgs(
+            of: PotentialCrasher(repro), matchingSignatures: crash.signatures
+          ) {
+            repro.reproducer.options = reduced.input.options
+            reducedArgs = true
+          }
           if oldSigs.primary != crash.signatures.primary ||
               oldSigs != crash.signatures ||
-              oldIsStackOverflow != crash.primary.isStackOverflow {
+              oldIsStackOverflow != crash.primary.isStackOverflow ||
+              reducedArgs {
             try repro.checkFilename(outputDir: outputDir, warn: false)
             try repro.write()
           }

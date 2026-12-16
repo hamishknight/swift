@@ -57,11 +57,11 @@ extension FuzzerInput {
     var _frontendArgs: [String]?
     var frontendArgs: [Command.Argument]? {
       guard let _frontendArgs else { return nil }
-      return _frontendArgs.map { .value($0) }
+      return Reproducer.Options.parseFrontendArgs(_frontendArgs)
     }
     var _extraArgs: [String]?
     var extraArgs: [Command.Argument] {
-      Reproducer.Options.parseExtraArgs(_extraArgs ?? [])
+      Reproducer.Options.parseFrontendArgs(_extraArgs ?? [])
     }
 
     private var _primaryFileJobs: Bool?

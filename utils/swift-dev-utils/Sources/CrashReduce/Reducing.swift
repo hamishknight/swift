@@ -12,6 +12,7 @@
 
 import Foundation
 import Subprocess
+@preconcurrency import SwiftOptions
 
 extension ProcessReproducers {
   /// Writes the arguments for `CReduceStep` to a temporary JSON file.
@@ -313,8 +314,9 @@ extension ProcessReproducers {
     return reproducers
   }
 
-  /// Removes the solver limits and the extra arguments that `input` doesn't
-  /// need to crash with one of `signatures` (any crash if `nil`).
+  /// Removes the solver limits and the custom frontend and extra arguments
+  /// that `input` doesn't need to crash with one of `signatures` (any crash if
+  /// `nil`). The frontend mode and `-o` of a custom invocation are always kept.
   ///
   /// - Returns: The crash with the reduced arguments, or `nil` if no argument
   ///   could be removed.
@@ -331,27 +333,61 @@ extension ProcessReproducers {
       reduced = crasher
     }
 
-    // First try without any extra args.
-    guard !current.options.extraArgs.isEmpty else { return reduced }
-    if let crasher = try await checkCrash(
-      of: current.withExtraArgs([]), matchingSignatures: signatures
+    if let crasher = try await reduceArgs(
+      \.frontendArgs, of: current, matchingSignatures: signatures,
+      keeping: \.isKeptInCustomInvocation
     ) {
+      reduced = crasher
+    }
+    if let crasher = try await reduceArgs(
+      \.extraArgs, of: current, matchingSignatures: signatures,
+      keeping: { _ in false }
+    ) {
+      reduced = crasher
+    }
+    return reduced
+  }
+
+  /// Removes the arguments at `args` that `input` doesn't need to crash with
+  /// one of `signatures`, never removing an argument for which `isKept`
+  /// returns `true`.
+  ///
+  /// - Returns: The crash with the reduced arguments, or `nil` if no argument
+  ///   could be removed.
+  private func reduceArgs(
+    _ args: WritableKeyPath<Reproducer.Options, [Command.Argument]>,
+    of input: PotentialCrasher, matchingSignatures signatures: KnownSignatures?,
+    keeping isKept: (Command.Argument) -> Bool
+  ) async throws -> Crasher? {
+    var reduced: Crasher?
+    var current: PotentialCrasher { reduced?.input ?? input }
+
+    func checkCrash(removing toRemove: some Sequence<Int>) async throws -> Crasher? {
+      let toRemove = Set(toRemove)
+      var candidate = current
+      candidate.options[keyPath: args] = current.options[keyPath: args]
+        .enumerated().filter { !toRemove.contains($0.offset) }.map(\.element)
+      return try await self.checkCrash(
+        of: candidate, matchingSignatures: signatures
+      )
+    }
+    var removable: [Int] {
+      current.options[keyPath: args].indices.filter {
+        !isKept(current.options[keyPath: args][$0])
+      }
+    }
+
+    // First try without any of the removable args.
+    guard !removable.isEmpty else { return nil }
+    if let crasher = try await checkCrash(removing: removable) {
       return crasher
     }
 
     // Then try removing pairs of arguments, then singular args.
     for n in [2, 1] {
-      outer: while
-        case let extraArgs = current.options.extraArgs,
-        !extraArgs.isEmpty
-      {
-        for i in extraArgs.indices.dropLast(n - 1) {
-          var newExtraArgs = extraArgs
-          newExtraArgs.removeSubrange(i ..< i + n)
-          if let crasher = try await checkCrash(
-            of: current.withExtraArgs(newExtraArgs),
-            matchingSignatures: signatures
-          ) {
+      outer: while case let removable = removable, !removable.isEmpty {
+        for i in removable.indices.dropLast(n - 1) {
+          if let crasher = try await checkCrash(removing: removable[i ..< i + n]) {
             reduced = crasher
             continue outer
           }
@@ -383,4 +419,22 @@ extension ProcessReproducers {
     reproducers += try await reduceImpl(determCrasher)
     return reproducers
   }
+}
+
+// MARK: - Arguments kept by reduction
+
+extension Command.Argument {
+  /// Whether reducing a custom frontend invocation must keep this argument.
+  // The mode decides what the test case does, and without -o the frontend
+  // writes the output of a mode such as -emit-module to the working directory.
+  fileprivate var isKeptInCustomInvocation: Bool {
+    guard let flag else { return false }
+    return Self.flagsKeptInCustomInvocation.contains(flag)
+  }
+
+  // The frontend uses -emit-module as the mode when no option from the modes
+  // group is given.
+  private static let flagsKeptInCustomInvocation: Set<Command.Flag> = Set(
+    SwiftOptions.Option.allOptions.filter { $0.group == .modes }.map(Command.Flag.swiftc)
+  ).union([.swiftc(.emitModule), .swiftc(.o)])
 }

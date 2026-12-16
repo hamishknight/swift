@@ -35,6 +35,8 @@ OPTIONS:
                           Path to the Swift compiler to use
   --sdk-path <sdk-path>   Path to the SDK to use. If not set it will be inferred.
   --reprocess             Reprocess all the reproducers in the target directory
+  --reduce-args           With --reprocess, also remove the arguments and solver limits each
+                          reproducer doesn't need to crash
   --ignore-existing       Ignore any existing reproducers in the target directory, producing new
                           reproducers
   --quick                 Avoid trying reproducer configurations that are slow

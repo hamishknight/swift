@@ -104,8 +104,8 @@ public struct Reproducer: Sendable {
         noObjCInterop: header.noObjCInterop ?? false,
         diagnosticStyle: header.diagnosticStyle,
         primaryIdx: header.primaryIdx,
-        frontendArgs: header.frontendArgs?.map { .value($0) } ?? [],
-        extraArgs: Options.parseExtraArgs(extraArgs)
+        frontendArgs: Options.parseFrontendArgs(header.frontendArgs ?? []),
+        extraArgs: Options.parseFrontendArgs(extraArgs)
       ),
       buffers: buffers,
       originalID: header.original,
@@ -382,7 +382,7 @@ extension Reproducer.Options {
 
   /// Parses `args` as frontend arguments, keeping each option together with
   /// its value so that reducing never removes one without the other.
-  static func parseExtraArgs(_ args: [String]) -> [Command.Argument] {
+  static func parseFrontendArgs(_ args: [String]) -> [Command.Argument] {
     CommandArgumentParser.parse(args, flagSpec: frontendFlagSpec)
   }
 

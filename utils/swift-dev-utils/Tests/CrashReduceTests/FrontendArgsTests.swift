@@ -30,7 +30,7 @@ struct FrontendArgsTests {
 
   @Test
   func keepsEachOptionWithItsValue() {
-    let args = Reproducer.Options.parseExtraArgs([
+    let args = Reproducer.Options.parseFrontendArgs([
       "-emit-module-path", "-sil-verify-all",
       "-default-isolation", "MainActor",
       "-cxx-interoperability-mode=default",

@@ -45,7 +45,7 @@ struct PrimaryFileJobsTests {
 
   private static func reproducers(
     using toolchain: Toolchain, in dir: AbsolutePath,
-    frontendArgs: [Command.Argument] = []
+    frontendArgs: [String] = []
   ) throws -> ProcessReproducers {
     let outputDir = dir.appending("out")
     // Quick mode skips the retries for inputs that don't reproduce.
@@ -53,8 +53,8 @@ struct PrimaryFileJobsTests {
       from: nil,
       to: OutputDir(outputDir, categorized: false),
       otherInputs: [], toolchain: toolchain, quickMode: true,
-      deleteInputs: false, reprocess: false, ignoreExisting: true,
-      fileIssues: false, frontendArgs: frontendArgs, checkOnly: true
+      deleteInputs: false, reprocess: false, reduceReprocessedArgs: false,
+      ignoreExisting: true, fileIssues: false, frontendArgs: frontendArgs, checkOnly: true
     )
   }
 
@@ -83,7 +83,7 @@ struct PrimaryFileJobsTests {
     try await withTemporaryDirectory { dir in
       let toolchain = try Toolchain.standIn(running: Self.crashesWithPrimaryX1, in: dir)
       let reproducers = try Self.reproducers(
-        using: toolchain, in: dir, frontendArgs: [.value("-emit-ir")]
+        using: toolchain, in: dir, frontendArgs: ["-emit-ir"]
       )
       let input = try Self.writeInput(in: dir, primaryFileJobs: true)
 

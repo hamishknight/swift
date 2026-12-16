@@ -33,8 +33,8 @@ struct ReduceArgsTests {
       from: nil,
       to: OutputDir(outputDir, categorized: false),
       otherInputs: [], toolchain: toolchain, quickMode: false,
-      deleteInputs: false, reprocess: false, ignoreExisting: true,
-      fileIssues: false, frontendArgs: [], checkOnly: false
+      deleteInputs: false, reprocess: false, reduceReprocessedArgs: false,
+      ignoreExisting: true, fileIssues: false, frontendArgs: [], checkOnly: false
     )
   }
 
@@ -42,7 +42,16 @@ struct ReduceArgsTests {
     in dir: AbsolutePath, extraArgs: [String]
   ) throws -> PotentialCrasher {
     PotentialCrasher.typecheck(try FuzzerInput(from: dir.writingInput()))
-      .withExtraArgs(Reproducer.Options.parseExtraArgs(extraArgs))
+      .withExtraArgs(Reproducer.Options.parseFrontendArgs(extraArgs))
+  }
+
+  private static func customInput(
+    in dir: AbsolutePath, frontendArgs: [String]
+  ) throws -> PotentialCrasher {
+    PotentialCrasher.custom(
+      try FuzzerInput(from: dir.writingInput()),
+      frontendArgs: Reproducer.Options.parseFrontendArgs(frontendArgs)
+    )
   }
 
   @Test
@@ -137,6 +146,74 @@ struct ReduceArgsTests {
       )
       #expect(reduced.input.options.extraArgs.isEmpty)
       #expect(reduced.primarySig != original.primarySig)
+    }
+  }
+
+  @Test(arguments: ["-emit-module", "-emit-sil"])
+  func keepsTheModeAndOutputOfACustomInvocation(mode: String) async throws {
+    try await withTemporaryDirectory { dir in
+      // The crash needs neither the mode nor -o.
+      let toolchain = try Toolchain.standIn(running: """
+        \(Self.crashFunction)
+        case " $* " in *" -needed "*) crash 'swift::foo()' ;; esac
+        """, in: dir)
+      let reproducers = try Self.reproducers(using: toolchain, in: dir)
+      let input = try Self.customInput(in: dir, frontendArgs: [
+        mode, "-o", "/dev/null", "-enable-experimental-feature", "Unneeded",
+        "-needed", "-unneeded",
+      ])
+
+      let reduced = try #require(
+        try await reproducers.reduceArgs(of: input, matchingSignatures: nil)
+      )
+      #expect(
+        reduced.input.options.frontendArgs.flatMap(\.rawArgs) ==
+          [mode, "-o", "/dev/null", "-needed"]
+      )
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func reprocessReducesTheArgsOnlyWhenAsked(reduceArgs: Bool) async throws {
+    try await withTemporaryDirectory { dir in
+      let toolchain = try Toolchain.standIn(running: """
+        \(Self.crashFunction)
+        case " $* " in *" -needed "*) crash 'swift::foo()' ;; esac
+        """, in: dir)
+      let outputDir = dir.appending("out")
+      try outputDir.makeDir()
+      let original = """
+        // {"frontendArgs":["-emit-module","-o","/dev/null","-needed","-unneeded"],"kind":"custom","signature":"swift::foo()"}
+        // RUN: not --crash %target-swift-frontend -emit-module -o /dev/null -needed -unneeded %s
+        struct S {}
+
+        """
+      try outputDir.appending("foo.swift").write(original)
+
+      try await ProcessReproducers(
+        from: nil,
+        to: OutputDir(outputDir, categorized: false),
+        otherInputs: [], toolchain: toolchain, quickMode: false,
+        deleteInputs: false, reprocess: true, reduceReprocessedArgs: reduceArgs,
+        ignoreExisting: false, fileIssues: false, frontendArgs: [], checkOnly: true
+      ).process()
+
+      // Importing the reproducer renames it to its expected name.
+      let files = try outputDir.getDirContents()
+      try #require(files.count == 1)
+      let contents = String(
+        decoding: try outputDir.appending(files[0]).read(), as: UTF8.self
+      )
+      guard reduceArgs else {
+        #expect(contents == original)
+        return
+      }
+      #expect(contents == """
+        // {"frontendArgs":["-emit-module","-o","/dev/null","-needed"],"kind":"custom","signature":"swift::foo()"}
+        // RUN: not --crash %target-swift-frontend -emit-module -o /dev/null -needed %s
+        struct S {}
+
+        """)
     }
   }
 }
