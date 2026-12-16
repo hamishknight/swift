@@ -225,6 +225,14 @@ extension PotentialCrasher {
       return try await body(files)
     }
   }
+
+  /// Replaces each buffer's code with the contents of the matching file from
+  /// `withInputFiles`.
+  mutating func readBuffers(from inputs: [AbsolutePath]) throws {
+    for (idx, input) in inputs.enumerated() {
+      buffers[idx].code = try Code(from: input)
+    }
+  }
 }
 
 struct Crasher {

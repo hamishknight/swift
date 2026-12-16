@@ -14,18 +14,28 @@ import Foundation
 import Subprocess
 
 extension ProcessReproducers {
+  /// Writes the arguments for `CReduceStep` to a temporary JSON file.
+  private func withCReduceArgs<T>(
+    _ options: Reproducer.Options, signatures: KnownSignatures?,
+    // FIXME: Shouldn't need @Sendable
+    _ body: @Sendable (AbsolutePath) async throws -> T
+  ) async throws -> T {
+    try await withTemporaryFile { jsonPath in
+      let args = CReduceStep.Args(
+        options: options, toolchain: toolchain, signatures: signatures
+      )
+      try jsonPath.write(JSONEncoder().encode(args))
+      return try await body(jsonPath)
+    }
+  }
+
   private func withCReduceTest<T>(
     _ options: Reproducer.Options, signatures: KnownSignatures?,
     // FIXME: Shouldn't need @Sendable
     _ body: @Sendable (AbsolutePath) async throws -> T
   ) async throws -> T {
-    try await withTemporaryFile { scriptPath in
-      try await withTemporaryFile { jsonPath in
-        let args = CReduceStep.Args(
-          options: options, toolchain: toolchain, signatures: signatures
-        )
-        try jsonPath.write(JSONEncoder().encode(args))
-
+    try await withCReduceArgs(options, signatures: signatures) { jsonPath in
+      try await withTemporaryFile { scriptPath in
         let script = """
           #!/bin/sh
           exec \(executablePath.rawPath.escaped) creduce-step --args-json-path \
@@ -100,9 +110,38 @@ extension ProcessReproducers {
       }
       // Write back the reduced buffers.
       var crasher = crasher
-      for (idx, input) in inputs.enumerated() {
-        crasher.buffers[idx].code = try Code(from: input)
+      try crasher.readBuffers(from: inputs)
+      return crasher
+    }
+  }
+
+  /// Shorten the identifiers declared in a crasher. This is done in a child
+  /// process since we may have a swift-syntax crasher.
+  private func renameIdentifiers(
+    _ crasher: PotentialCrasher, signatures: KnownSignatures?
+  ) async throws -> PotentialCrasher {
+    try await crasher.withInputFiles { inputs in
+      try await withCReduceArgs(crasher.options, signatures: signatures) { argsPath in
+        let result = try await run(
+          .path(executablePath.storage), arguments: .init(
+            ["rename-identifiers", "--args-json-path", argsPath.rawPath]
+              + inputs.map(\.rawPath)
+          ),
+          output: .string(limit: .max),
+          error: .string(limit: .max),
+        )
+        guard result.terminationStatus.isSuccess else {
+          throw ReproducerError("""
+          \(result.standardOutput ?? "")
+          \(result.standardError ?? "")
+
+          failed to rename identifiers for \(crasher)
+
+          """)
+        }
       }
+      var crasher = crasher
+      try crasher.readBuffers(from: inputs)
       return crasher
     }
   }
@@ -157,6 +196,21 @@ extension ProcessReproducers {
     for idx in crasher.buffers.indices {
       crasher.buffers[idx].code = crasher.buffers[idx].code
         .cleanupTrivia(includingWhitespace: true)
+    }
+
+    // creduce's token renaming often leaves long identifiers behind. Do this
+    // before formatting since shorter names change how lines are wrapped.
+    do {
+      let renamed = try await renameIdentifiers(crasher, signatures: signatures)
+      // The renamer rewrites the files even when it keeps no rename, so its
+      // output needs its own check.
+      if try await checkCrash(of: renamed, matchingSignatures: signatures) != nil {
+        crasher = renamed
+      } else {
+        log.warning("renaming identifiers lost the crash for \(crasher)")
+      }
+    } catch {
+      log.warning("\(error)")
     }
 
     // Try cleanup the reproducer.

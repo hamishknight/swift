@@ -26,6 +26,7 @@ struct CrashReduce: AsyncParsableCommand {
       CleanupCommand.self,
       StatsCommand.self,
       CReduceStepCommand.self,
+      RenameIdentifiersCommand.self,
     ],
     defaultSubcommand: ReduceCommand.self
   )
@@ -281,6 +282,28 @@ struct CReduceStepCommand: AsyncParsableCommand {
       log.error("\(error)")
       Darwin.exit(1)
     }
+  }
+}
+
+/// This is an implementation detail of the 'reduce' command, users shouldn't
+/// need to run it directly.
+struct RenameIdentifiersCommand: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "rename-identifiers",
+    shouldDisplay: false
+  )
+
+  @Option(name: .customLong("args-json-path"))
+  var argsJSONPath: AnyPath
+
+  @Argument
+  var files: [AnyPath]
+
+  func run() async throws {
+    try await IdentifierRenamer.shortenIdentifiers(
+      in: files.map(\.absoluteInWorkingDir),
+      argsJSON: argsJSONPath.absoluteInWorkingDir.read()
+    )
   }
 }
 

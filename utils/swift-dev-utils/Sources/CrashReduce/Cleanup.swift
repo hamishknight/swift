@@ -55,54 +55,8 @@ extension Code {
   func withCompletionTokensReplaced<E: Error>(
     _ body: (String) throws(E) -> String
   ) throws(E) -> Self {
-    // First look for any existing placeholders.
-    var knownPlaceholders: Set<String> = []
-    text.scanningUTF8 { scanner in
-      while scanner.hasInput {
-        if scanner.tryEat(utf8: "<#") {
-          let wordStart = scanner.cursor
-          scanner.skip(while: \.isWordChar)
-          let wordEnd = scanner.cursor
-          if scanner.tryEat(utf8: "#>") {
-            knownPlaceholders.insert(scanner.decodeUTF8(wordStart ..< wordEnd))
-          }
-          continue
-        }
-        _ = scanner.eat()
-      }
-    }
-
-    var replacements: [String: String] = [:]
-    var replacedText = text.scanningUTF8 { scanner in
-      let bytes = scanner.consumeWhole { consumer in
-        var tmp = consumer
-        guard tmp.trySkip(utf8: "#^") else { return }
-        let range = tmp.skip(while: \.isWordChar)
-        guard tmp.trySkip(utf8: "^#") else { return }
-        consumer = tmp
-
-        let str = range.map { consumer.decodeUTF8($0) } ?? ""
-        let replacement = replacements[str] ?? {
-          var (replacement, i) = ("CRASH_REDUCE_CC_TOK_", 0)
-          while knownPlaceholders.contains(replacement) {
-            replacement = "\(str)\(i)"
-            i += 1
-          }
-          let placeholder = "<#\(replacement)#>"
-          replacements[str] = placeholder
-          return placeholder
-        }()
-        consumer.append(utf8: replacement)
-      }
-      return bytes.isUnchanged ? text : String(utf8: bytes)
-    }
-    replacedText = try body(replacedText)
-
-    // Put the completion tokens back.
-    for (ccTok, placeholder) in replacements {
-      replacedText = replacedText.replacing(placeholder, with: "#^\(ccTok)^#")
-    }
-    return Self(replacedText)
+    let replaced = CompletionTokenPlaceholders(self)
+    return replaced.restoring(try body(replaced.text))
   }
 
   public func cleanupSyntax(_ kind: CleanupKind) throws -> Self {
