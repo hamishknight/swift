@@ -189,8 +189,13 @@ extension ProcessReproducers {
   private func reduceCrash(
     of crasher: PotentialCrasher, signatures: KnownSignatures?
   ) async throws -> Reproducer {
-    // First try run creduce.
-    var crasher = try await creduceCrasher(crasher, signatures: signatures)
+    // Check to see if we can reduce the args.
+    var crasher = try await reduceArgs(
+      of: crasher, matchingSignatures: signatures
+    )?.input ?? crasher
+
+    // Then try run creduce.
+    crasher = try await creduceCrasher(crasher, signatures: signatures)
 
     // Make sure we've stripped trivia since e.g RUN lines can interfere
     // with the resulting test case.
@@ -439,15 +444,9 @@ extension ProcessReproducers {
 
   func reduce(_ crasher: Crasher) async throws -> [Reproducer] {
     var reproducers: [Reproducer] = []
-
-    // Check to see if we reduce the args.
-    let crasher = try await reduceArgs(
-      of: crasher.input, matchingSignatures: nil
-    ) ?? crasher
-
     let determCrasher = try await makeDeterministicIfNeeded(crasher)
     if determCrasher.input.options != crasher.input.options,
-      !determCrasher.signatures.isSuperset(of: crasher.signatures) {
+       !determCrasher.signatures.isSuperset(of: crasher.signatures) {
       log.info("""
         determinism changed signature for \(crasher.input) from \
         \(crasher.primarySig.shortDescription) to \
