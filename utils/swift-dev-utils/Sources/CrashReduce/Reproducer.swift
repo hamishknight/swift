@@ -14,6 +14,7 @@ import CryptoKit
 import Foundation
 import System
 import Subprocess
+@preconcurrency import SwiftOptions
 import Synchronization
 
 /// A crasher that has been reproduced.
@@ -104,7 +105,7 @@ public struct Reproducer: Sendable {
         diagnosticStyle: header.diagnosticStyle,
         primaryIdx: header.primaryIdx,
         frontendArgs: header.frontendArgs?.map { .value($0) } ?? [],
-        extraArgs: extraArgs.map { .value($0) }
+        extraArgs: Options.parseExtraArgs(extraArgs)
       ),
       buffers: buffers,
       originalID: header.original,
@@ -222,9 +223,7 @@ public struct Reproducer: Sendable {
   }
 
   var isForCxxInterop: Bool {
-    options.extraArgs.contains(where: {
-      $0.value?.starts(with: "-cxx-interoperability-mode") ?? false
-    })
+    options.extraArgs.contains(where: { $0.flag == .cxxInteroperabilityMode })
   }
 
   var isForAutoDiff: Bool {
@@ -232,12 +231,10 @@ public struct Reproducer: Sendable {
   }
 
   var features: [String] {
-    var features: [String] = []
-    for case let (lhs, .value(rhs)) in zip(options.extraArgs, options.extraArgs.dropFirst())
-          where lhs.value == "-enable-experimental-feature" {
-      features.append(rhs)
+    options.extraArgs.compactMap {
+      $0.option(for: .enableExperimentalFeature)?.value ??
+      $0.option(for: .enableUpcomingFeature)?.value
     }
-    return features
   }
 
   var splits: [Int] {
@@ -383,6 +380,19 @@ extension Reproducer.Options {
     return result
   }
 
+  /// Parses `args` as frontend arguments, keeping each option together with
+  /// its value so that reducing never removes one without the other.
+  static func parseExtraArgs(_ args: [String]) -> [Command.Argument] {
+    CommandArgumentParser.parse(args, flagSpec: frontendFlagSpec)
+  }
+
+  // `FlagSpec` cannot represent input or `--` options.
+  private static let frontendFlagSpec = Command.FlagSpec(
+    SwiftOptions.Option.allOptions.filter {
+      $0.attributes.contains(.frontend) && ![.input, .remaining].contains($0.kind)
+    }
+  )
+
   /// The input arguments for `inputs`, with the input at `primaryIdx` as the
   /// primary file.
   func inputArgs(for inputs: [String]) -> [String] {
@@ -424,12 +434,15 @@ extension Reproducer.Options {
   func getSwiftIDETestExtraArgs() -> [String] {
     var args: [String] = []
     // swift-ide-test currently only supports a limited set of frontend arguments
-    if extraArgs.contains(where: { $0.value == "-cxx-interoperability-mode=default" }) {
+    if extraArgs.contains(where: {
+      $0.option(for: .cxxInteroperabilityMode)?.value == "default"
+    }) {
       args += ["-cxx-interoperability-mode", "default"]
     }
-    if let idx = extraArgs.firstIndex(where: { $0.value == "-language-mode" }),
-        idx + 1 < extraArgs.count  {
-      args += ["-swift-version"] + extraArgs[idx + 1].rawArgs
+    if let languageMode = extraArgs.lazy.compactMap({
+      $0.option(for: .languageMode)
+    }).first {
+      args += ["-swift-version", languageMode.value]
     }
     return args
   }
@@ -491,6 +504,18 @@ extension Reproducer.Options {
       environment: .custom(env)
     )
   }
+}
+
+// MARK: - Frontend flags
+
+extension Command.Flag {
+  fileprivate static let cxxInteroperabilityMode =
+    swiftc(.cxxInteroperabilityMode)
+  fileprivate static let enableExperimentalFeature =
+    swiftc(.enableExperimentalFeature)
+  fileprivate static let enableUpcomingFeature =
+    swiftc(.enableUpcomingFeature)
+  fileprivate static let languageMode = swiftc(.languageMode)
 }
 
 extension Code {

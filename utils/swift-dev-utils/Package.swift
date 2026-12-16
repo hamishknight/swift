@@ -40,6 +40,7 @@ let package = Package(
           name: "Utils",
           dependencies: [
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            .product(name: "SwiftOptions", package: "swift-driver"),
           ],
           swiftSettings: [
             // Treat everything as @inlinable
@@ -66,6 +67,7 @@ if !useLocalDeps {
       dependencies: [
         "Utils",
         .product(name: "Subprocess", package: "swift-subprocess"),
+        .product(name: "SwiftOptions", package: "swift-driver"),
         .product(name: "SwiftSyntax", package: "swift-syntax"),
         .product(name: "SwiftParser", package: "swift-syntax"),
         .product(name: "SwiftBasicFormat", package: "swift-syntax"),

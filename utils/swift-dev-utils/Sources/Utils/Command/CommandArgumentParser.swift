@@ -34,6 +34,24 @@ public struct CommandArgumentParser {
       return try parser.consumeArguments()
     }
   }
+
+  /// Parses arguments that are already split, such as an argv array. Unlike
+  /// the shell string form, no element is split, unquoted, or unescaped.
+  public static func parse(
+    _ args: [String], flagSpec: Command.FlagSpec?
+  ) -> [Command.Argument] {
+    var remaining = args[...]
+    var result: [Command.Argument] = []
+    while var arg = remaining.popFirst() {
+      result.append(arg.withUTF8 { bytes in
+        parseArgument(
+          UnsafeRawBufferPointer(bytes), flagSpec: flagSpec,
+          nextElement: { remaining.popFirst() }
+        )
+      })
+    }
+    return result
+  }
 }
 
 fileprivate extension ByteScanner.Consumer {
@@ -101,9 +119,12 @@ extension CommandArgumentParser {
     return start != input.cursor ? elt : nil
   }
 
-  private mutating func tryConsumeOption(
-    _ option: ByteScanner, for flagSpec: Command.FlagSpec.Element
-  ) throws -> Command.Argument? {
+  /// Matches `option`, with its leading dashes removed, against `flagSpec`.
+  /// `nextElement` supplies the value of a spaced option.
+  private static func tryParseOption(
+    _ option: ByteScanner, for flagSpec: Command.FlagSpec.Element,
+    nextElement: () throws -> String?
+  ) rethrows -> Command.Argument? {
     var option = option
     let flag = flagSpec.flag
     guard option.tryEat(utf8: flag.name.rawValue) else {
@@ -125,38 +146,54 @@ extension CommandArgumentParser {
       return makeOption(spacing: .unspaced, String(utf8: option.remaining))
     }
     if spacing.contains(.spaced), !option.hasInput,
-       let value = try consumeElement() {
-      return makeOption(spacing: .spaced, String(utf8: value))
+       let value = try nextElement() {
+      return makeOption(spacing: .spaced, value)
     }
     return option.empty ? .flag(flag) : nil
   }
 
-  public mutating func consumeOption(
-    _ option: ByteScanner, dash: Command.Flag.Dash
-  ) throws -> Command.Argument? {
+  private static func parseOption(
+    _ option: ByteScanner, dash: Command.Flag.Dash,
+    flagSpec: Command.FlagSpec, nextElement: () throws -> String?
+  ) rethrows -> Command.Argument? {
     // NOTE: If we ever expand the list of flags, we'll likely want to use a
     // trie or something here.
-    guard let flagSpec else { return nil }
     for spec in flagSpec.flags where spec.flag.dash == dash {
-      if let option = try tryConsumeOption(option, for: spec) {
+      if let option = try tryParseOption(
+        option, for: spec, nextElement: nextElement
+      ) {
         return option
       }
     }
     return nil
   }
 
+  /// Parses `element` as a flag or option in `flagSpec`, or as a plain value
+  /// if no flag matches. `nextElement` supplies the value of a spaced option.
+  private static func parseArgument(
+    _ element: UnsafeRawBufferPointer, flagSpec: Command.FlagSpec?,
+    nextElement: () throws -> String?
+  ) rethrows -> Command.Argument {
+    var option = ByteScanner(element)
+    var numDashes = 0
+    if option.tryEat("-") { numDashes += 1 }
+    if option.tryEat("-") { numDashes += 1 }
+    guard let flagSpec, let dash = Command.Flag.Dash(numDashes: numDashes),
+          let result = try parseOption(
+            option, dash: dash, flagSpec: flagSpec, nextElement: nextElement
+          ) else {
+      return .value(String(utf8: option.whole))
+    }
+    return result
+  }
+
   public mutating func consumeArgument() throws -> Command.Argument? {
     guard let element = try consumeElement() else { return nil }
+    let flagSpec = self.flagSpec
     return try element.withUnsafeBytes { bytes in
-      var option = ByteScanner(bytes)
-      var numDashes = 0
-      if option.tryEat("-") { numDashes += 1 }
-      if option.tryEat("-") { numDashes += 1 }
-      guard let dash = Command.Flag.Dash(numDashes: numDashes),
-            let result = try consumeOption(option, dash: dash) else {
-        return .value(String(utf8: option.whole))
-      }
-      return result
+      try Self.parseArgument(bytes, flagSpec: flagSpec, nextElement: {
+        try consumeElement().map { String(utf8: $0) }
+      })
     }
   }
 }

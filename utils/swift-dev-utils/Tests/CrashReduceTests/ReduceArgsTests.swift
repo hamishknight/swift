@@ -42,7 +42,7 @@ struct ReduceArgsTests {
     in dir: AbsolutePath, extraArgs: [String]
   ) throws -> PotentialCrasher {
     PotentialCrasher.typecheck(try FuzzerInput(from: dir.writingInput()))
-      .withExtraArgs(extraArgs.map { .value($0) })
+      .withExtraArgs(Reproducer.Options.parseExtraArgs(extraArgs))
   }
 
   @Test
@@ -77,6 +77,36 @@ struct ReduceArgsTests {
 
       #expect(
         try await reproducers.reduceArgs(of: input, matchingSignatures: nil) == nil
+      )
+    }
+  }
+
+  @Test
+  func neverSeparatesAnOptionFromItsValue() async throws {
+    try await withTemporaryDirectory { dir in
+      // Like the frontend, crash only when emitting a module, and fail when
+      // '-emit-module-path' takes the input file as its value.
+      let toolchain = try Toolchain.standIn(running: """
+        \(Self.crashFunction)
+        while [ $# -gt 0 ]; do
+          if [ "$1" = -emit-module-path ]; then
+            case "$2" in *.swift) exit 1 ;; esac
+            crash 'swift::emitModule()'
+          fi
+          shift
+        done
+        """, in: dir)
+      let reproducers = try Self.reproducers(using: toolchain, in: dir)
+      let input = try Self.input(in: dir, extraArgs: [
+        "-emit-module-path", "/dev/null", "-sil-verify-all",
+      ])
+
+      let reduced = try #require(
+        try await reproducers.reduceArgs(of: input, matchingSignatures: nil)
+      )
+      #expect(
+        reduced.input.options.extraArgs.flatMap(\.rawArgs) ==
+          ["-emit-module-path", "/dev/null"]
       )
     }
   }

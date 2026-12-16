@@ -43,16 +43,18 @@ struct PotentialCrasher: Hashable {
     var extraArgs = input.header.extraArgs
     // -typecheck doesn't support emitting modules + completion doesn't support
     // any auxiliary outputs.
-    if options.kind == .typecheck || options.kind == .complete {
-      for i in extraArgs.indices where i + 1 < extraArgs.count {
-        guard let opt = extraArgs[i].value else { continue }
-        if options.kind == .typecheck,
-           opt.starts(with: "-emit-module") ||
-            opt.starts(with: "-emit-private-module") {
-          extraArgs.removeSubrange(i ... (i + 1))
-        } else if options.kind == .complete, opt.starts(with: "-emit") {
-          extraArgs.removeSubrange(i ... (i + 1))
-        }
+    extraArgs.removeAll { arg in
+      // Match on the spelling so that options SwiftOptions doesn't know about
+      // are removed too.
+      guard let spelling = arg.rawArgs.first else { return false }
+      switch options.kind {
+      case .typecheck:
+        return spelling.starts(with: "-emit-module") ||
+          spelling.starts(with: "-emit-private-module")
+      case .complete:
+        return spelling.starts(with: "-emit")
+      case .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject, .custom:
+        return false
       }
     }
     self.init(

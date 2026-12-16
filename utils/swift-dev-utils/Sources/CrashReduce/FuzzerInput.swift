@@ -61,7 +61,7 @@ extension FuzzerInput {
     }
     var _extraArgs: [String]?
     var extraArgs: [Command.Argument] {
-      _extraArgs?.map { .value($0) } ?? []
+      Reproducer.Options.parseExtraArgs(_extraArgs ?? [])
     }
 
     private var _primaryFileJobs: Bool?

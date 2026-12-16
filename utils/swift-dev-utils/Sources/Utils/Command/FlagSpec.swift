@@ -15,22 +15,10 @@ extension Command {
     public let flags: [Element]
 
     public init(_ flags: [Element]) {
-      // Sort by shortest first, except in cases where one is a prefix of
-      // another, in which case we need the longer one first to ensure we prefer
-      // it when parsing.
+      // Parsing takes the first flag that matches, so try longer names first
+      // to prefer e.g '-language-mode' over the joined option '-l'.
       self.flags = flags.sorted(by: { lhs, rhs in
-        let lhs = lhs.flag.name.rawValue
-        let rhs = rhs.flag.name.rawValue
-        guard lhs.count != rhs.count else {
-          return false
-        }
-        if lhs.count < rhs.count {
-          // RHS should be ordered first if it has LHS as a prefix.
-          return !rhs.hasPrefix(lhs)
-        } else {
-          // LHS should be ordered first if it has RHS as a prefix.
-          return lhs.hasPrefix(rhs)
-        }
+        lhs.flag.name.rawValue.utf8.count > rhs.flag.name.rawValue.utf8.count
       })
     }
   }
