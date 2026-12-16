@@ -229,14 +229,7 @@ extension ProcessReproducers {
     // If we have a multi-file crasher, try join it into a single file.
     if crasher.buffers.count > 1 {
       var joinedCrasher = crasher
-      joinedCrasher.buffers = [
-        .init(
-          name: crasher.buffers[0].name,
-          code: Code(
-            crasher.buffers.map { $0.code.text }.joined(separator: "\n")
-          )
-        )
-      ]
+      joinedCrasher.joinBuffers()
       if let _ = try? await checkCrash(
         of: joinedCrasher, matchingSignatures: signatures
       ) {

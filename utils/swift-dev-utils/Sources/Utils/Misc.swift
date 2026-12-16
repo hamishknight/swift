@@ -178,7 +178,10 @@ public func ~= <T>(keyPath: KeyPath<T, Bool>, subject: T?) -> Bool {
 
 extension Sequence where Element: Sendable {
   public func parallelUnorderedMap<T: Sendable>(
-    @_inheritActorContext _ transform: @escaping @Sendable (Element) async -> T
+    // @concurrent works around a compiler bug: when nonisolated(nonsending),
+    // the closure type-checks as isolated to the actor it inherits, but runs
+    // without hopping to that actor.
+    @_inheritActorContext _ transform: @escaping @concurrent @Sendable (Element) async -> T
   ) async -> [T] {
     let worklist = TaskWorklist<T>()
     for elt in self {

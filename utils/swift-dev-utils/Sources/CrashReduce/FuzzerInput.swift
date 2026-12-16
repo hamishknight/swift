@@ -46,6 +46,7 @@ extension FuzzerInput {
       case _sourceKitRequests = "sourceKitRequests"
       case _frontendArgs = "frontendArgs"
       case _extraArgs = "extraArgs"
+      case _primaryFileJobs = "primaryFileJobs"
     }
     private var _splits: [Int]?
     var splits: [Int] { _splits ?? [] }
@@ -62,6 +63,11 @@ extension FuzzerInput {
     var extraArgs: [Command.Argument] {
       _extraArgs?.map { .value($0) } ?? []
     }
+
+    private var _primaryFileJobs: Bool?
+    /// Whether the fuzzer compiled each buffer in its own frontend job, with
+    /// that buffer as the primary file.
+    var primaryFileJobs: Bool { _primaryFileJobs ?? false }
   }
 
   struct SourceKitRequest: Codable {

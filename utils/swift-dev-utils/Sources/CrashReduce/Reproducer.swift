@@ -102,6 +102,7 @@ public struct Reproducer: Sendable {
         noSDK: header.noSDK ?? false,
         noObjCInterop: header.noObjCInterop ?? false,
         diagnosticStyle: header.diagnosticStyle,
+        primaryIdx: header.primaryIdx,
         frontendArgs: header.frontendArgs?.map { .value($0) } ?? [],
         extraArgs: extraArgs.map { .value($0) }
       ),
@@ -203,7 +204,7 @@ public struct Reproducer: Sendable {
       "%target-swift-frontend \(options.frontendArgs.map(\.printed).joined(separator: " "))"
     }
     inv += " "
-    inv += options.reorderInputs(inputs).joined(separator: " ")
+    inv += options.inputArgs(for: inputs).joined(separator: " ")
     return inv
   }
 
@@ -268,6 +269,7 @@ public struct Reproducer: Sendable {
       issueID: issueID,
       original: originalID,
       splits: splits.isEmpty ? nil : splits,
+      primaryIdx: options.primaryIdx,
       frontendArgs: options.frontendArgs.isEmpty ? nil
                       : options.frontendArgs.flatMap(\.rawArgs),
       extraArgs: extraArgs.isEmpty ? nil : extraArgs
@@ -356,6 +358,7 @@ extension Reproducer {
     var issueID: Int?
     var original: String?
     var splits: [Int]?
+    var primaryIdx: Int?
     var frontendArgs: [String]?
     var extraArgs: [String]?
 
@@ -380,13 +383,20 @@ extension Reproducer.Options {
     return result
   }
 
-  func reorderInputs(_ inputs: [String]) -> [String] {
-    var result: [String] = []
-    if let primaryIdx {
-      result.append(inputs[primaryIdx])
-    }
-    for (idx, input) in inputs.enumerated() where idx != primaryIdx {
-      result.append(input)
+  /// The input arguments for `inputs`, with the input at `primaryIdx` as the
+  /// primary file.
+  func inputArgs(for inputs: [String]) -> [String] {
+    guard let primaryIdx else { return inputs }
+    var result = inputs
+    switch kind {
+    case .complete:
+      // The first input is the value of '-source-filename', which is the file
+      // swift-ide-test completes in.
+      result.insert(result.remove(at: primaryIdx), at: 0)
+    case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject,
+        .custom:
+      // Keep the input order the fuzzer used.
+      result.insert("-primary-file", at: primaryIdx)
     }
     return result
   }
@@ -460,7 +470,7 @@ extension Reproducer.Options {
     if kind != .complete {
       args += extraArgs.flatMap(\.rawArgs)
     }
-    args += reorderInputs(inputs.map(\.rawPath))
+    args += inputArgs(for: inputs.map(\.rawPath))
     if useSourceOrderCompletion {
       args.append("-source-order-completion")
     }

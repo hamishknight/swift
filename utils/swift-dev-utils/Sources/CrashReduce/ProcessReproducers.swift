@@ -501,14 +501,16 @@ public actor ProcessReproducers {
       ])
     }
 
-    static func base(_ crasher: PotentialCrasher) -> Self {
+    /// - Parameter primaryFileJobs: Whether the fuzzer compiled each buffer as
+    ///   its own primary file.
+    static func base(
+      _ crasher: PotentialCrasher, primaryFileJobs: Bool
+    ) -> Self {
       if crasher.buffers.count > 1 {
         var result: [PotentialCrasher] = [crasher.withJoinedBuffers()]
-        if crasher.options.kind == .complete {
-          // Completion requires a primary file.
-          result += crasher.buffers.indices.map {
-            crasher.withPrimaryIdx($0)
-          }
+        // Completion requires a primary file.
+        if crasher.options.kind == .complete || primaryFileJobs {
+          result += crasher.withEachPrimaryIdx
         } else {
           result.append(crasher)
         }
@@ -556,7 +558,8 @@ public actor ProcessReproducers {
       }
     }
 
-    func eval<T>(@_inheritActorContext _ fn: @Sendable (PotentialCrasher) async throws -> T?) async rethrows -> [T] {
+    // @concurrent for the same reason as in `Sequence.parallelUnorderedMap`.
+    func eval<T>(@_inheritActorContext _ fn: @concurrent @Sendable (PotentialCrasher) async throws -> T?) async rethrows -> [T] {
       switch self {
       case .empty:
         return []
@@ -598,24 +601,30 @@ public actor ProcessReproducers {
     typealias Batch = PotentialCrasherBatch
 
     let input = try FuzzerInput(from: path)
+    let primaryFileJobs = input.header.primaryFileJobs
 
     // If we have custom frontend args, then only try those.
     let frontendArgs = input.header.frontendArgs ?? self.frontendArgs
     if !frontendArgs.isEmpty {
-      return .one(.custom(input, frontendArgs: frontendArgs))
-        .withNonDeterminismHandling
+      let crasher = PotentialCrasher.custom(input, frontendArgs: frontendArgs)
+      let crashers = primaryFileJobs ? crasher.withEachPrimaryIdx : [crasher]
+      return .firstOf(crashers.map(Batch.one)).withNonDeterminismHandling
+    }
+
+    func base(_ crasher: PotentialCrasher) -> Batch {
+      .base(crasher, primaryFileJobs: primaryFileJobs)
     }
 
     let completeBatch: Batch = try PotentialCrasher.completion(input).map {
-      Batch.base($0.withSourceOrderCompletion(true).withSolverLimits())
+      base($0.withSourceOrderCompletion(true).withSolverLimits())
     } ?? .empty
 
     let compileBatch = Batch.firstOf([
-      .base(.typecheck(input).withSolverLimits()),
+      base(.typecheck(input).withSolverLimits()),
       .lastOf([
         .emitObject(input), .emitIR(input), .emitIRGen(input), .emitSIL(input),
         .emitSILGen(input)
-      ].map(Batch.base))
+      ].map(base))
     ])
 
     var batch = Batch.allOf([compileBatch, completeBatch])

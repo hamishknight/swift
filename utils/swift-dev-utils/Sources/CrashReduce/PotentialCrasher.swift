@@ -185,6 +185,12 @@ struct PotentialCrasher: Hashable {
     return result
   }
 
+  /// One copy of this crasher per buffer, each with that buffer as the
+  /// primary file.
+  var withEachPrimaryIdx: [Self] {
+    buffers.indices.map(withPrimaryIdx)
+  }
+
   func withJoinedBuffers() -> Self {
     var result = self
     result.options.isJoined = true
@@ -232,6 +238,14 @@ extension PotentialCrasher {
     for (idx, input) in inputs.enumerated() {
       buffers[idx].code = try Code(from: input)
     }
+  }
+
+  /// Joins the buffers into a single buffer, which is compiled without a
+  /// primary file.
+  mutating func joinBuffers() {
+    let code = Code(buffers.map(\.code.text).joined(separator: "\n"))
+    buffers = [Buffer(name: buffers[0].name, code: code)]
+    options.primaryIdx = nil
   }
 }
 
