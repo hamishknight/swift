@@ -69,33 +69,40 @@ extension Toolchain {
       var wasKilledForTimeout = false
     }
     let timeout = compileTimeout
-    let result = try await run(
-      options.getCommandInvocation(for: inputs, with: self),
-      output: .discarded
-    ) { execution, standardError in
-      try await withTaskCancellationHandler {
-        try await withThrowingTaskGroup(of: Bool.self) { group in
-          group.addTask {
-            do {
-              try await Task.sleep(for: timeout)
-            } catch {
-              return false
+    // Each compile gets its own directory for the /tmp paths in its arguments,
+    // as each lit test gets its own %t, so that concurrent compiles don't
+    // overwrite an output that an asserts build reads back.
+    let result = try await withTemporaryDirectory { temporaryDirectory in
+      try await run(
+        options.getCommandInvocation(
+          for: inputs, temporaryDirectory: temporaryDirectory, with: self
+        ),
+        output: .discarded
+      ) { execution, standardError in
+        try await withTaskCancellationHandler {
+          try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask {
+              do {
+                try await Task.sleep(for: timeout)
+              } catch {
+                return false
+              }
+              execution.killProcessTree()
+              return true
             }
-            execution.killProcessTree()
-            return true
+            var output = CompilerOutput()
+            for try await buffer in standardError {
+              buffer.withUnsafeBytes { output.standardError += $0 }
+            }
+            // stderr closes when the compiler exits, so this only stops a
+            // timer that hasn't fired yet.
+            group.cancelAll()
+            output.wasKilledForTimeout = try await group.next() ?? false
+            return output
           }
-          var output = CompilerOutput()
-          for try await buffer in standardError {
-            buffer.withUnsafeBytes { output.standardError += $0 }
-          }
-          // stderr closes when the compiler exits, so this only stops a timer
-          // that hasn't fired yet.
-          group.cancelAll()
-          output.wasKilledForTimeout = try await group.next() ?? false
-          return output
+        } onCancel: {
+          execution.killProcessTree()
         }
-      } onCancel: {
-        execution.killProcessTree()
       }
     }
     // A compile killed because its result is no longer wanted didn't crash.

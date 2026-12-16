@@ -428,13 +428,13 @@ extension Command.Argument {
   // The mode decides what the test case does, and without -o the frontend
   // writes the output of a mode such as -emit-module to the working directory.
   fileprivate var isKeptInCustomInvocation: Bool {
+    guard !isFrontendMode else { return true }
     guard let flag else { return false }
     return Self.flagsKeptInCustomInvocation.contains(flag)
   }
 
-  // The frontend uses -emit-module as the mode when no option from the modes
-  // group is given.
-  private static let flagsKeptInCustomInvocation: Set<Command.Flag> = Set(
-    SwiftOptions.Option.allOptions.filter { $0.group == .modes }.map(Command.Flag.swiftc)
-  ).union([.swiftc(.emitModule), .swiftc(.o)])
+  // The frontend uses -emit-module as the mode when no mode flag is given.
+  private static let flagsKeptInCustomInvocation: Set<Command.Flag> = [
+    .swiftc(.emitModule), .swiftc(.o),
+  ]
 }

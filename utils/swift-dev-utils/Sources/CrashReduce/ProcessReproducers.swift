@@ -632,10 +632,7 @@ public actor ProcessReproducers {
 
     let compileBatch = Batch.firstOf([
       base(.typecheck(input).withSolverLimits()),
-      .lastOf([
-        .emitObject(input), .emitIR(input), .emitIRGen(input), .emitSIL(input),
-        .emitSILGen(input)
-      ].map(base))
+      .lastOf(PotentialCrasher.compileStages(input).map(base))
     ])
 
     var batch = Batch.allOf([compileBatch, completeBatch])

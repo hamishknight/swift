@@ -60,8 +60,32 @@ extension FuzzerInput {
       return Reproducer.Options.parseFrontendArgs(_frontendArgs)
     }
     var _extraArgs: [String]?
-    var extraArgs: [Command.Argument] {
+    private var allExtraArgs: [Command.Argument] {
       Reproducer.Options.parseFrontendArgs(_extraArgs ?? [])
+    }
+
+    /// The flag that selects the frontend action of the fuzzer's compile job:
+    /// a mode flag such as `-emit-ir`, `-emit-module` for an emit-module job,
+    /// or `nil` if the extra arguments don't select an action.
+    var action: Command.Argument? {
+      let args = allExtraArgs
+      // The frontend uses the last mode flag. The fuzzer adds -emit-ir to
+      // arguments with neither a mode flag nor -emit-module, so
+      // -emit-module-path alone doesn't select an emit-module job.
+      if let mode = args.last(where: \.isFrontendMode) {
+        return mode
+      }
+      return args.first { $0.spelling == "-emit-module" }
+    }
+
+    /// The extra arguments without the ones that select the frontend action,
+    /// which crash-reduce chooses itself.
+    var extraArgs: [Command.Argument] {
+      guard let action else { return allExtraArgs }
+      if action.isFrontendMode {
+        return allExtraArgs.filter { !$0.isFrontendMode }
+      }
+      return allExtraArgs.filter { $0 != action }
     }
 
     private var _primaryFileJobs: Bool?

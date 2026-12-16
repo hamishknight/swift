@@ -202,7 +202,7 @@ public struct Reproducer: Sendable {
     case .complete:
       "%target-swift-ide-test -code-completion -batch-code-completion -skip-filecheck -code-completion-diagnostics\(extraOptsStr)\(sourceOrderCompletion) -source-filename"
     case .custom:
-      "%target-swift-frontend \(options.frontendArgs.map(\.inLitTemporaryDirectory.printed).joined(separator: " "))"
+      "%target-swift-frontend \(options.frontendArgs.map(\.inLitTemporaryDirectory.printed).joined(separator: " "))\(extraOptsStr)"
     }
     inv += " "
     inv += options.inputArgs(for: inputs).joined(separator: " ")
@@ -415,7 +415,7 @@ extension Reproducer.Options {
   fileprivate var testCaseHasTemporaryPath: Bool {
     let args: [Command.Argument] =
       switch kind {
-      case .custom: frontendArgs
+      case .custom: frontendArgs + extraArgs
       case .complete: []
       case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject: extraArgs
       }
@@ -458,12 +458,19 @@ extension Reproducer.Options {
     return args
   }
 
+  /// The invocation that compiles `inputs`, with each path under `/tmp` in
+  /// the arguments moved to the same path under `temporaryDirectory`.
   func getCommandInvocation(
-    for inputs: [AbsolutePath], with toolchain: Toolchain
+    for inputs: [AbsolutePath], temporaryDirectory: AbsolutePath,
+    with toolchain: Toolchain
   ) -> Subprocess.Configuration {
     var env: [Environment.Key: String] = [:]
     if useGuardMalloc {
       env["DYLD_INSERT_LIBRARIES"] = "/usr/lib/libgmalloc.dylib"
+    }
+    func rawArgs(_ args: [Command.Argument]) -> [String] {
+      args.map { $0.movingTemporaryPaths(to: temporaryDirectory.rawPath) }
+        .flatMap(\.rawArgs)
     }
     let exec = executablePath(for: toolchain)
     var args: [String] = []
@@ -489,10 +496,10 @@ extension Reproducer.Options {
       args.append("-source-filename")
     case .custom:
       args.append("-frontend")
-      args += frontendArgs.flatMap(\.rawArgs)
+      args += rawArgs(frontendArgs)
     }
     if kind != .complete {
-      args += extraArgs.flatMap(\.rawArgs)
+      args += rawArgs(extraArgs)
     }
     args += inputArgs(for: inputs.map(\.rawPath))
     if useSourceOrderCompletion {
@@ -530,27 +537,99 @@ extension Command.Flag {
 }
 
 extension Command.Argument {
-  /// This argument, with a path under `/tmp` moved to the same path under lit's `%t`.
+  /// This argument, with a path under `/tmp` moved to the same path under `dir`.
   // The fuzzer writes an output that the frontend reads back to a path under /tmp, because /dev/null reads back empty.
-  fileprivate var inLitTemporaryDirectory: Self {
-    switch self {
-    case .value(let value):
-      return .value(Self.inLitTemporaryDirectory(value))
-    case .option(var option):
-      option.value = Self.inLitTemporaryDirectory(option.value)
-      return .option(option)
-    case .flag:
-      return self
+  fileprivate func movingTemporaryPaths(to dir: String) -> Self {
+    mapValue { value in
+      var path = FilePath(value)
+      guard path.removePrefix("/tmp") else {
+        return value
+      }
+      return path.isEmpty ? dir : "\(dir)/\(path.string)"
     }
   }
 
-  private static func inLitTemporaryDirectory(_ value: String) -> String {
-    var path = FilePath(value)
-    guard path.removePrefix("/tmp") else {
-      return value
-    }
-    return path.isEmpty ? "%t" : "%t/\(path.string)"
+  /// This argument, with a path under `/tmp` moved to the same path under lit's `%t`.
+  fileprivate var inLitTemporaryDirectory: Self {
+    movingTemporaryPaths(to: "%t")
   }
+
+  /// The flag of this argument without a trailing `=`, or the whole argument
+  /// if SwiftOptions doesn't know its flag.
+  var spelling: String {
+    guard let flag else { return rawArgs[0] }
+    // SwiftOptions parses -emit-module-path=x as the alias -emit-module-path=.
+    let printed = flag.printed
+    return printed.hasSuffix("=") ? String(printed.dropLast()) : printed
+  }
+
+  /// Whether this argument is a frontend mode flag, such as `-emit-ir`.
+  var isFrontendMode: Bool {
+    Self.frontendModes.contains(spelling)
+  }
+
+  // Matched on the spelling, because a mode that the resolved SwiftOptions
+  // predates, such as -emit-silgen-ossa, parses as a plain value.
+  private static let frontendModes: Set<String> = Set(
+    SwiftOptions.Option.allOptions.filter { $0.group == .modes }.map(\.spelling)
+  ).union(["-emit-silgen-ossa"])
+}
+
+// MARK: - Frontend actions
+
+extension Reproducer.Options.Kind {
+  /// The kind whose invocation runs the frontend action that `action`
+  /// selects, or `nil` if only a `.custom` invocation runs it.
+  init?(action: Command.Argument) {
+    switch action.spelling {
+    case "-typecheck": self = .typecheck
+    case "-emit-silgen": self = .emitSILGen
+    case "-emit-sil": self = .emitSIL
+    case "-emit-irgen": self = .emitIRGen
+    case "-emit-ir": self = .emitIR
+    case "-emit-object": self = .emitObject
+    default: return nil
+    }
+  }
+
+  /// Whether this kind's invocation can take `arg`, which may request an
+  /// output that the frontend rejects for this kind's action.
+  func accepts(_ arg: Command.Argument) -> Bool {
+    // Match on the spelling so that options SwiftOptions doesn't know about
+    // are removed too.
+    let spelling = arg.spelling
+    switch self {
+    case .typecheck:
+      return !Self.outputsTypecheckRejects.contains(spelling)
+    case .emitSILGen:
+      return !Self.outputsSILGenRejects.contains(spelling)
+    case .complete:
+      // Completion doesn't support any auxiliary outputs.
+      return !spelling.starts(with: "-emit")
+    case .emitSIL, .emitIRGen, .emitIR, .emitObject, .custom:
+      return true
+    }
+  }
+
+  // The outputs that FrontendOptions::canActionEmit* rule out for -typecheck.
+  private static let outputsTypecheckRejects: Set<String> = [
+    "-emit-module", "-emit-module-path", "-emit-module-doc",
+    "-emit-module-doc-path", "-emit-module-source-info",
+    "-emit-module-source-info-path", "-emit-abi-descriptor-path",
+    "-emit-module-summary", "-emit-module-summary-path",
+  ]
+
+  // The outputs that FrontendOptions::canActionEmit* rule out for
+  // -emit-silgen.
+  private static let outputsSILGenRejects: Set<String> =
+    outputsTypecheckRejects.union([
+      "-emit-module-interface", "-emit-module-interface-path",
+      "-emit-parseable-module-interface",
+      "-emit-parseable-module-interface-path",
+      "-emit-private-module-interface-path",
+      "-emit-package-module-interface-path", "-emit-api-descriptor-path",
+      "-emit-module-semantic-info-path",
+    ])
 }
 
 extension Code {

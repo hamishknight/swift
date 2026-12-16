@@ -40,23 +40,8 @@ struct PotentialCrasher: Hashable {
     _ input: FuzzerInput, options: Reproducer.Options,
     annotatedBuffers: [Buffer]? = nil
   ) {
-    var extraArgs = input.header.extraArgs
-    // -typecheck doesn't support emitting modules + completion doesn't support
-    // any auxiliary outputs.
-    extraArgs.removeAll { arg in
-      // Match on the spelling so that options SwiftOptions doesn't know about
-      // are removed too.
-      guard let spelling = arg.rawArgs.first else { return false }
-      switch options.kind {
-      case .typecheck:
-        return spelling.starts(with: "-emit-module") ||
-          spelling.starts(with: "-emit-private-module")
-      case .complete:
-        return spelling.starts(with: "-emit")
-      case .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject, .custom:
-        return false
-      }
-    }
+    // The fuzzer drew the outputs for the action of its own job.
+    let extraArgs = input.header.extraArgs.filter(options.kind.accepts)
     self.init(
       path: input.path, options: options.withExtraArgs(extraArgs),
       buffers: input.buffers, annotatedBuffers: annotatedBuffers
@@ -132,6 +117,35 @@ struct PotentialCrasher: Hashable {
     _ input: FuzzerInput, frontendArgs: [Command.Argument]
   ) -> Self {
     .init(input, options: .custom(frontendArgs: frontendArgs))
+  }
+
+  /// The custom invocation that runs `action`, the flag that selects the
+  /// frontend action of the fuzzer's compile job.
+  static func custom(
+    _ input: FuzzerInput, action: Command.Argument
+  ) -> Self {
+    // Without -o, the frontend writes a binary output, such as the module of
+    // an emit-module job, to the working directory.
+    let output = Reproducer.Options.parseFrontendArgs(["-o", "/dev/null"])
+    return .custom(input, frontendArgs: [action] + output)
+  }
+
+  /// The compile jobs that run past type-checking, from the stage of the
+  /// fuzzer's compile job back to SILGen.
+  static func compileStages(_ input: FuzzerInput) -> [Self] {
+    let pipeline: [Self] = [
+      .emitObject(input), .emitIR(input), .emitIRGen(input), .emitSIL(input),
+      .emitSILGen(input)
+    ]
+    // An input whose arguments select no action ran with -emit-ir, or with
+    // the action of the fuzzer's own command line.
+    guard let action = input.header.action else {
+      return pipeline
+    }
+    guard let kind = Reproducer.Options.Kind(action: action) else {
+      return [.custom(input, action: action)]
+    }
+    return Array(pipeline.drop { $0.options.kind != kind })
   }
 
   var withGuardMalloc: Self {
