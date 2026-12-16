@@ -462,8 +462,16 @@ extension Reproducer.Options {
     return args
   }
 
+  // Arguments that lit's %target-swift-frontend adds (see test/lit.cfg), so
+  // that the compiler crashes as it does under lit.
+  private static let litSwiftFrontendArgs = [
+    "-solver-enable-diagnose-valid-salvage",
+  ]
+
   /// The invocation that compiles `inputs`, with each path under `/tmp` in
-  /// the arguments moved to the same path under `temporaryDirectory`.
+  /// the arguments moved to the same path under `temporaryDirectory`. A
+  /// compiler invocation also turns on valid salvage diagnosis, as lit's
+  /// `%target-swift-frontend` does.
   func getCommandInvocation(
     for inputs: [AbsolutePath], temporaryDirectory: AbsolutePath,
     with toolchain: Toolchain
@@ -502,9 +510,14 @@ extension Reproducer.Options {
       args.append("-source-filename")
     case .custom:
       args.append("-frontend")
-      args += rawArgs(frontendArgs)
     }
     if kind != .complete {
+      // These precede the test case's own arguments, as in the RUN line, so
+      // that the test case can override them.
+      args += Self.litSwiftFrontendArgs
+      if kind == .custom {
+        args += rawArgs(frontendArgs)
+      }
       args += rawArgs(extraArgs)
     }
     args += inputArgs(for: inputs.map(\.rawPath))

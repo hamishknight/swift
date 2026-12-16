@@ -95,8 +95,10 @@ struct FrontendArgsTests {
         """)
       let input = try FuzzerInput(from: path)
       #expect(
-        PotentialCrasher.typecheck(input).options.extraArgs.flatMap(\.rawArgs) ==
-          ["-emit-reference-dependencies-path", "/dev/null", "-sil-verify-all"]
+        PotentialCrasher.typecheck(input).options.extraArgs.flatMap(\.rawArgs) == [
+          ReduceArgsTests.disableValidSalvageDiagnosis,
+          "-emit-reference-dependencies-path", "/dev/null", "-sil-verify-all",
+        ]
       )
       #expect(
         PotentialCrasher(input, options: .complete).options.extraArgs

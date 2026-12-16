@@ -124,7 +124,9 @@ struct FrontendActionTests {
         "-emit-tbd-path", "/dev/null",
       ]))
       func outputs(_ crasher: PotentialCrasher) -> [String] {
-        crasher.options.extraArgs.map(\.spelling)
+        crasher.options.extraArgs.map(\.spelling).filter {
+          $0 != ReduceArgsTests.disableValidSalvageDiagnosis
+        }
       }
       #expect(outputs(.typecheck(input)) == [
         "-emit-module-interface-path", "-emit-api-descriptor-path",
@@ -162,7 +164,10 @@ struct FrontendActionTests {
       )
       let stages = PotentialCrasher.compileStages(input)
       #expect(stages.map(\.options.kind) == test.kinds)
-      #expect(stages.flatMap(\.options.extraArgs).isEmpty)
+      #expect(stages.allSatisfy {
+        $0.options.extraArgs.flatMap(\.rawArgs) ==
+          [ReduceArgsTests.disableValidSalvageDiagnosis]
+      })
     }
   }
 
@@ -179,7 +184,8 @@ struct FrontendActionTests {
         "-c", "-o", "/dev/null",
       ])
       #expect(stages[0].options.extraArgs.flatMap(\.rawArgs) == [
-        "-experimental-skip-all-function-bodies"
+        ReduceArgsTests.disableValidSalvageDiagnosis,
+        "-experimental-skip-all-function-bodies",
       ])
     }
   }
@@ -201,7 +207,10 @@ struct FrontendActionTests {
       let (crashers, _, _) = try await reproducers.getAllNewCrashers(for: [input])
       let crasher = try #require(crashers.first)
       #expect(crasher.input.options.kind == .emitSILGen)
-      #expect(crasher.input.options.extraArgs.isEmpty)
+      #expect(
+        crasher.input.options.extraArgs.flatMap(\.rawArgs) ==
+          [ReduceArgsTests.disableValidSalvageDiagnosis]
+      )
     }
   }
 
@@ -234,7 +243,8 @@ struct FrontendActionTests {
       #expect(crasher.input.options.kind == .emitModule)
       #expect(crasher.input.options.frontendArgs.isEmpty)
       #expect(crasher.input.options.extraArgs.flatMap(\.rawArgs) == [
-        "-experimental-skip-all-function-bodies"
+        ReduceArgsTests.disableValidSalvageDiagnosis,
+        "-experimental-skip-all-function-bodies",
       ])
     }
   }

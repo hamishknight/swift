@@ -41,12 +41,25 @@ struct PotentialCrasher: Hashable {
     annotatedBuffers: [Buffer]? = nil
   ) {
     // The fuzzer drew the outputs for the action of its own job.
-    let extraArgs = input.header.extraArgs.filter(options.kind.accepts)
+    var extraArgs = input.header.extraArgs.filter(options.kind.accepts)
+    if options.kind != .complete {
+      // First, so that the fuzzer's own arguments override them as they did
+      // in the fuzzer.
+      extraArgs = Self.fuzzerDefaultArgs + extraArgs
+    }
     self.init(
       path: input.path, options: options.withExtraArgs(extraArgs),
       buffers: input.buffers, annotatedBuffers: annotatedBuffers
     )
   }
+
+  /// The arguments that give a compiler invocation the fuzzer's setting
+  /// wherever lit's `%target-swift-frontend` changes it.
+  // The fuzzer runs with the compiler's default of accepting a valid salvage.
+  // Reducing the arguments removes this when the crash doesn't need it.
+  private static let fuzzerDefaultArgs = Reproducer.Options.parseFrontendArgs([
+    "-solver-disable-diagnose-valid-salvage",
+  ])
 
   static func typecheck(_ input: FuzzerInput) -> Self {
     .init(input, options: .typecheck)

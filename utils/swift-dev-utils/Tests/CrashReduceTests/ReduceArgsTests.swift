@@ -25,6 +25,26 @@ struct ReduceArgsTests {
     }
     """
 
+  static let disableValidSalvageDiagnosis =
+    "-solver-disable-diagnose-valid-salvage"
+
+  /// A stand-in compiler script that crashes only when valid salvage
+  /// diagnosis is off, like a crash after `salvage()` finds a valid solution,
+  /// which lit's `-solver-enable-diagnose-valid-salvage` turns into an error.
+  /// As in the frontend, the last of the two flags wins, and diagnosis is off
+  /// by default.
+  private static let crashesWithoutValidSalvageDiagnosis = """
+    \(crashFunction)
+    salvage=off
+    for arg in "$@"; do
+      case "$arg" in
+        -solver-enable-diagnose-valid-salvage) salvage=on ;;
+        -solver-disable-diagnose-valid-salvage) salvage=off ;;
+      esac
+    done
+    if [ "$salvage" = off ]; then crash 'swift::foo()'; fi
+    """
+
   static func reproducers(
     using toolchain: Toolchain, in dir: AbsolutePath
   ) throws -> ProcessReproducers {
@@ -170,6 +190,79 @@ struct ReduceArgsTests {
         reduced.input.options.frontendArgs.flatMap(\.rawArgs) ==
           [mode, "-o", "/dev/null", "-needed"]
       )
+    }
+  }
+
+  @Test
+  func keepsTheFlagThatOverridesLitsDefault() async throws {
+    try await withTemporaryDirectory { dir in
+      let toolchain = try Toolchain.standIn(
+        running: Self.crashesWithoutValidSalvageDiagnosis, in: dir
+      )
+      let reproducers = try Self.reproducers(using: toolchain, in: dir)
+      let disable = Self.disableValidSalvageDiagnosis
+
+      let input = try Self.input(in: dir, extraArgs: [disable, "-unneeded"])
+      let reduced = try #require(
+        try await reproducers.reduceArgs(of: input, matchingSignatures: nil)
+      )
+      #expect(reduced.input.options.extraArgs.flatMap(\.rawArgs) == [disable])
+
+      // Without the extra arguments that a fuzzer input gets, so that only
+      // the flag in the frontend arguments turns diagnosis off.
+      let customInput = try Self.customInput(in: dir, frontendArgs: [
+        "-emit-sil", "-o", "/dev/null", disable, "-unneeded",
+      ]).withExtraArgs([])
+      let reducedCustom = try #require(
+        try await reproducers.reduceArgs(of: customInput, matchingSignatures: nil)
+      )
+      #expect(
+        reducedCustom.input.options.frontendArgs.flatMap(\.rawArgs) ==
+          ["-emit-sil", "-o", "/dev/null", disable]
+      )
+    }
+  }
+
+  @Test
+  func fuzzerCrashThatNeedsTheFlagKeepsIt() async throws {
+    try await withTemporaryDirectory { dir in
+      let toolchain = try Toolchain.standIn(
+        running: Self.crashesWithoutValidSalvageDiagnosis, in: dir
+      )
+      let reproducers = try Self.reproducers(using: toolchain, in: dir)
+      let input = PotentialCrasher.typecheck(
+        try FuzzerInput(from: dir.writingInput())
+      )
+
+      let crasher = try #require(try await reproducers.checkCrash(of: input))
+      #expect(
+        try await reproducers.reduceArgs(
+          of: crasher.input, matchingSignatures: nil
+        ) == nil
+      )
+      #expect(
+        crasher.input.options.extraArgs.flatMap(\.rawArgs) ==
+          [Self.disableValidSalvageDiagnosis]
+      )
+    }
+  }
+
+  @Test
+  func fuzzerCrashThatDoesNotNeedTheFlagDropsIt() async throws {
+    try await withTemporaryDirectory { dir in
+      let toolchain = try Toolchain.standIn(running: """
+        \(Self.crashFunction)
+        crash 'swift::foo()'
+        """, in: dir)
+      let reproducers = try Self.reproducers(using: toolchain, in: dir)
+      let input = PotentialCrasher.typecheck(
+        try FuzzerInput(from: dir.writingInput())
+      )
+
+      let reduced = try #require(
+        try await reproducers.reduceArgs(of: input, matchingSignatures: nil)
+      )
+      #expect(reduced.input.options.extraArgs.isEmpty)
     }
   }
 
