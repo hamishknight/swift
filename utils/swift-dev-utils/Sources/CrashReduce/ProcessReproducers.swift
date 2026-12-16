@@ -557,7 +557,7 @@ public actor ProcessReproducers {
       .base(.typecheck(input).withSolverLimits()),
       .lastOf([
         .emitObject(input), .emitIR(input), .emitIRGen(input), .emitSIL(input),
-        .emitModule(input), .emitSILGen(input)
+        .emitSILGen(input)
       ].map(Batch.base))
     ])
 

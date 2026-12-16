@@ -197,8 +197,6 @@ public struct Reproducer: Sendable {
       "%target-swift-frontend -emit-ir -o /dev/null\(extraOptsStr)"
     case .emitObject:
       "%target-swift-frontend -emit-object -o /dev/null\(extraOptsStr)"
-    case .emitModule:
-      "%target-swift-frontend -emit-module -o /dev/null\(extraOptsStr)"
     case .complete:
       "%target-swift-ide-test -code-completion -batch-code-completion -skip-filecheck -code-completion-diagnostics\(extraOptsStr)\(sourceOrderCompletion) -source-filename"
     case .custom:
@@ -308,7 +306,6 @@ extension Reproducer {
     enum Kind: String, Codable, Hashable, CaseIterable {
       case typecheck
       case emitSILGen = "emit-silgen"
-      case emitModule = "emit-module"
       case emitSIL = "emit-sil"
       case emitIRGen = "emit-irgen"
       case emitIR = "emit-ir"
@@ -331,7 +328,6 @@ extension Reproducer {
 
     static var typecheck: Self { Self(kind: .typecheck) }
     static var emitSILGen: Self { Self(kind: .emitSILGen) }
-    static var emitModule: Self { Self(kind: .emitModule) }
     static var emitSIL: Self { Self(kind: .emitSIL) }
     static var emitIRGen: Self { Self(kind: .emitIRGen) }
     static var emitIR: Self { Self(kind: .emitIR) }
@@ -398,7 +394,7 @@ extension Reproducer.Options {
   func executablePath(for toolchain: Toolchain) -> AbsolutePath {
     switch kind {
     case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject,
-        .emitModule, .custom:
+        .custom:
       toolchain.swiftPath
     case .complete:
       toolchain.swiftIDETestPath
@@ -450,8 +446,6 @@ extension Reproducer.Options {
       args += ["-frontend", "-emit-ir", "-o", "/dev/null"]
     case .emitObject:
       args += ["-frontend", "-emit-object", "-o", "/dev/null"]
-    case .emitModule:
-      args += ["-frontend", "-emit-module", "-o", "/dev/null"]
     case .complete:
       args += [
         "--code-completion", "-batch-code-completion", "-skip-filecheck",
