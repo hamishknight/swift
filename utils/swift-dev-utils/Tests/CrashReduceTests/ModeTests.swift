@@ -20,16 +20,22 @@ struct ModeTests {
     try #require(try Reproducer.decoding(Data(text.utf8)))
   }
 
-  @Test
-  func roundTripsThroughSerialization() throws {
-    let text = """
-      // {"extraArgs":["-cxx-interoperability-mode=default"],"kind":"emit-object","signature":"swift::foo()"}
-      // RUN: not --crash %target-swift-frontend -emit-object -o /dev/null -cxx-interoperability-mode=default %s
-      struct S {}
+  @Test(arguments: [
+    """
+    // {"extraArgs":["-cxx-interoperability-mode=default"],"kind":"emit-object","signature":"swift::foo()"}
+    // RUN: not --crash %target-swift-frontend -emit-object -o /dev/null -cxx-interoperability-mode=default %s
+    struct S {}
 
-      """
+    """,
+    """
+    // {"extraArgs":["-enable-library-evolution","-experimental-lazy-typecheck"],"kind":"emit-module","signature":"swift::foo()"}
+    // RUN: not --crash %target-swift-frontend -emit-module -o /dev/null -enable-library-evolution -experimental-lazy-typecheck %s
+    struct S {}
+
+    """,
+  ])
+  func roundTripsThroughSerialization(_ text: String) throws {
     let reproducer = try Self.decoding(text)
-    #expect(reproducer.kind == .emitObject)
     #expect(String(decoding: try reproducer.serialize(), as: UTF8.self) == text)
   }
 
@@ -45,9 +51,23 @@ struct ModeTests {
     #expect(outputDir.outputDir(for: reproducer) == root.appending("LLVM"))
   }
 
+  @Test
+  func emitModuleIsCategorizedAsMisc() throws {
+    let reproducer = try Self.decoding("""
+      // {"kind":"emit-module","signature":"swift::foo()"}
+      struct S {}
+
+      """)
+    let root: AbsolutePath = "/crashers"
+    let outputDir = OutputDir(root, categorized: true)
+    #expect(outputDir.outputDir(for: reproducer) == root.appending("Misc"))
+  }
+
+  /// The kinds of the compile pipeline, from type-checking to emitting an
+  /// object file.
   static var compilerModes: [Reproducer.Options.Kind] {
     Reproducer.Options.Kind.allCases.filter {
-      $0 != .complete && $0 != .custom
+      ![.emitModule, .complete, .custom].contains($0)
     }
   }
 

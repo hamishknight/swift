@@ -31,6 +31,7 @@ public struct OutputDir {
     }
     return switch reproducer.kind {
     case .typecheck: path.appending("Sema")
+    case .emitModule: path.appending("Serialization")
     case .emitSILGen: path.appending("SILGen")
     case .emitSIL: path.appending("SIL")
     case .emitIRGen: path.appending("IRGen")

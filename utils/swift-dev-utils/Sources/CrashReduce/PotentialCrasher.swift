@@ -72,6 +72,10 @@ struct PotentialCrasher: Hashable {
     .init(input, options: .emitObject)
   }
 
+  static func emitModule(_ input: FuzzerInput) -> Self {
+    .init(input, options: .emitModule)
+  }
+
   static func completion(_ input: FuzzerInput) throws -> Self? {
     let reqs = input.header.sourceKitRequests.sorted(by: \.offset)
       .filter { $0.kind == .complete }
@@ -124,8 +128,8 @@ struct PotentialCrasher: Hashable {
   static func custom(
     _ input: FuzzerInput, action: Command.Argument
   ) -> Self {
-    // Without -o, the frontend writes a binary output, such as the module of
-    // an emit-module job, to the working directory.
+    // Without -o, the frontend writes a binary output, such as an object file,
+    // to the working directory.
     let output = Reproducer.Options.parseFrontendArgs(["-o", "/dev/null"])
     return .custom(input, frontendArgs: [action] + output)
   }
@@ -142,10 +146,16 @@ struct PotentialCrasher: Hashable {
     guard let action = input.header.action else {
       return pipeline
     }
-    guard let kind = Reproducer.Options.Kind(action: action) else {
+    switch Reproducer.Options.Kind(action: action) {
+    case nil:
       return [.custom(input, action: action)]
+    case .emitModule:
+      // An emit-module job serializes the module instead of running IRGen,
+      // so it is not a stage of the pipeline.
+      return [.emitModule(input)]
+    case let kind?:
+      return Array(pipeline.drop { $0.options.kind != kind })
     }
-    return Array(pipeline.drop { $0.options.kind != kind })
   }
 
   var withGuardMalloc: Self {

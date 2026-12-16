@@ -153,6 +153,7 @@ struct FrontendActionTests {
     StagesCase(extraArgs: ["-emit-sil"], kinds: [.emitSIL, .emitSILGen]),
     StagesCase(extraArgs: ["-emit-silgen"], kinds: [.emitSILGen]),
     StagesCase(extraArgs: ["-typecheck"], kinds: []),
+    StagesCase(extraArgs: ["-emit-module"], kinds: [.emitModule]),
   ])
   func compileStagesStopAtTheStageOfTheFuzzersJob(_ test: StagesCase) throws {
     try withTemporaryDirectory { dir in
@@ -165,20 +166,17 @@ struct FrontendActionTests {
     }
   }
 
-  @Test(arguments: [
-    ["-emit-module", "-experimental-skip-all-function-bodies"],
-    ["-c", "-experimental-skip-all-function-bodies"],
-  ])
-  func actionWithoutAKindRunsAsACustomInvocation(extraArgs: [String]) throws {
+  @Test
+  func actionWithoutAKindRunsAsACustomInvocation() throws {
     try withTemporaryDirectory { dir in
-      let input = try FuzzerInput(
-        from: Self.writeInput(in: dir, extraArgs: extraArgs)
-      )
+      let input = try FuzzerInput(from: Self.writeInput(in: dir, extraArgs: [
+        "-c", "-experimental-skip-all-function-bodies",
+      ]))
       let stages = PotentialCrasher.compileStages(input)
       try #require(stages.count == 1)
       #expect(stages[0].options.kind == .custom)
       #expect(stages[0].options.frontendArgs.flatMap(\.rawArgs) == [
-        extraArgs[0], "-o", "/dev/null",
+        "-c", "-o", "/dev/null",
       ])
       #expect(stages[0].options.extraArgs.flatMap(\.rawArgs) == [
         "-experimental-skip-all-function-bodies"
@@ -233,10 +231,8 @@ struct FrontendActionTests {
 
       let (crashers, _, _) = try await reproducers.getAllNewCrashers(for: [input])
       let crasher = try #require(crashers.first)
-      #expect(crasher.input.options.kind == .custom)
-      #expect(crasher.input.options.frontendArgs.flatMap(\.rawArgs) == [
-        "-emit-module", "-o", "/dev/null",
-      ])
+      #expect(crasher.input.options.kind == .emitModule)
+      #expect(crasher.input.options.frontendArgs.isEmpty)
       #expect(crasher.input.options.extraArgs.flatMap(\.rawArgs) == [
         "-experimental-skip-all-function-bodies"
       ])

@@ -191,6 +191,8 @@ public struct Reproducer: Sendable {
       "%target-swift-frontend -typecheck\(extraOptsStr)"
     case .emitSILGen:
       "%target-swift-frontend -emit-silgen -o /dev/null\(extraOptsStr)"
+    case .emitModule:
+      "%target-swift-frontend -emit-module -o /dev/null\(extraOptsStr)"
     case .emitSIL:
       "%target-swift-frontend -emit-sil -o /dev/null\(extraOptsStr)"
     case .emitIRGen:
@@ -309,6 +311,7 @@ extension Reproducer {
       case emitIRGen = "emit-irgen"
       case emitIR = "emit-ir"
       case emitObject = "emit-object"
+      case emitModule = "emit-module"
       case complete
       case custom
     }
@@ -331,6 +334,7 @@ extension Reproducer {
     static var emitIRGen: Self { Self(kind: .emitIRGen) }
     static var emitIR: Self { Self(kind: .emitIR) }
     static var emitObject: Self { Self(kind: .emitObject) }
+    static var emitModule: Self { Self(kind: .emitModule) }
     static var complete: Self { Self(kind: .complete) }
 
     static func custom(frontendArgs: [Command.Argument]) -> Self {
@@ -404,7 +408,7 @@ extension Reproducer.Options {
       // swift-ide-test completes in.
       result.insert(result.remove(at: primaryIdx), at: 0)
     case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject,
-        .custom:
+        .emitModule, .custom:
       // Keep the input order the fuzzer used.
       result.insert("-primary-file", at: primaryIdx)
     }
@@ -417,15 +421,15 @@ extension Reproducer.Options {
       switch kind {
       case .custom: frontendArgs + extraArgs
       case .complete: []
-      case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject: extraArgs
+      case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject, .emitModule: extraArgs
       }
     return args.contains { $0.inLitTemporaryDirectory != $0 }
   }
 
   func executablePath(for toolchain: Toolchain) -> AbsolutePath {
     switch kind {
-    case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject,
-        .custom:
+    case .typecheck, .emitSILGen, .emitModule, .emitSIL, .emitIRGen, .emitIR,
+        .emitObject, .custom:
       toolchain.swiftPath
     case .complete:
       toolchain.swiftIDETestPath
@@ -479,6 +483,8 @@ extension Reproducer.Options {
       args += ["-frontend", "-typecheck"]
     case .emitSILGen:
       args += ["-frontend", "-emit-silgen", "-o", "/dev/null"]
+    case .emitModule:
+      args += ["-frontend", "-emit-module", "-o", "/dev/null"]
     case .emitSIL:
       args += ["-frontend", "-emit-sil", "-o", "/dev/null"]
     case .emitIRGen:
@@ -588,6 +594,7 @@ extension Reproducer.Options.Kind {
     case "-emit-irgen": self = .emitIRGen
     case "-emit-ir": self = .emitIR
     case "-emit-object": self = .emitObject
+    case "-emit-module": self = .emitModule
     default: return nil
     }
   }
@@ -606,7 +613,7 @@ extension Reproducer.Options.Kind {
     case .complete:
       // Completion doesn't support any auxiliary outputs.
       return !spelling.starts(with: "-emit")
-    case .emitSIL, .emitIRGen, .emitIR, .emitObject, .custom:
+    case .emitSIL, .emitIRGen, .emitIR, .emitObject, .emitModule, .custom:
       return true
     }
   }
