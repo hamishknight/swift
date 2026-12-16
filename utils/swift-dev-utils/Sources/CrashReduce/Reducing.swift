@@ -314,17 +314,26 @@ extension ProcessReproducers {
     return reproducers
   }
 
-  /// Removes the solver limits and the custom frontend and extra arguments
-  /// that `input` doesn't need to crash with one of `signatures` (any crash if
-  /// `nil`). The frontend mode and `-o` of a custom invocation are always kept.
+  /// Moves `input` to the simplest frontend mode, and removes the solver
+  /// limits and the custom frontend and extra arguments, that it doesn't need
+  /// to crash with one of `signatures` (any crash if `nil`). The frontend mode
+  /// and `-o` of a custom invocation are always kept.
   ///
-  /// - Returns: The crash with the reduced arguments, or `nil` if no argument
-  ///   could be removed.
+  /// - Returns: The crash with the reduced mode and arguments, or `nil` if
+  ///   neither could be reduced.
   func reduceArgs(
     of input: PotentialCrasher, matchingSignatures signatures: KnownSignatures?
   ) async throws -> Crasher? {
     var reduced: Crasher?
     var current: PotentialCrasher { reduced?.input ?? input }
+
+    // A simpler mode drops the arguments its invocation can't take, which
+    // leaves fewer arguments to try removing.
+    if let crasher = try await reduceMode(
+      of: current, matchingSignatures: signatures
+    ) {
+      reduced = crasher
+    }
 
     // Check to see if we can drop the solver limits.
     if current.options.withSolverLimits, let crasher = try await checkCrash(
@@ -343,6 +352,36 @@ extension ProcessReproducers {
       \.extraArgs, of: current, matchingSignatures: signatures,
       keeping: { _ in false }
     ) {
+      reduced = crasher
+    }
+    return reduced
+  }
+
+  /// Moves `input` to the simplest frontend mode that still crashes with one
+  /// of `signatures`: first an `.emitModule` invocation in place of a module
+  /// emitted as an auxiliary output, then the earliest stage of the compile
+  /// pipeline.
+  ///
+  /// - Returns: The crash in the simpler mode, or `nil` if no simpler mode
+  ///   crashes.
+  private func reduceMode(
+    of input: PotentialCrasher, matchingSignatures signatures: KnownSignatures?
+  ) async throws -> Crasher? {
+    var reduced: Crasher?
+    var current: PotentialCrasher { reduced?.input ?? input }
+
+    if let options = current.options.emittingModuleAsMode,
+       let crasher = try await checkCrash(
+         of: current.withOptions(options), matchingSignatures: signatures
+       ) {
+      reduced = crasher
+    }
+    // Each stage runs the stages before it, so once a stage doesn't crash, no
+    // earlier stage will.
+    while let options = current.options.previousStage,
+          let crasher = try await checkCrash(
+            of: current.withOptions(options), matchingSignatures: signatures
+          ) {
       reduced = crasher
     }
     return reduced
@@ -437,4 +476,71 @@ extension Command.Argument {
   private static let flagsKeptInCustomInvocation: Set<Command.Flag> = [
     .swiftc(.emitModule), .swiftc(.o),
   ]
+}
+
+// MARK: - Simpler modes
+
+extension Command.Argument {
+  /// Whether this argument requests the serialized module as an auxiliary
+  /// output.
+  fileprivate var isModuleOutput: Bool {
+    spelling == "-emit-module" || spelling == "-emit-module-path"
+  }
+}
+
+extension Reproducer.Options.Kind {
+  /// The kind whose invocation stops one stage earlier in the compile
+  /// pipeline, or `nil` if this kind is the first stage or not a stage.
+  fileprivate var previousStage: Self? {
+    switch self {
+    case .emitObject: .emitIR
+    case .emitIR: .emitIRGen
+    // An emit-module job runs the SIL pipeline of an -emit-sil job, then
+    // serializes the module instead of printing the SIL.
+    case .emitIRGen, .emitModule: .emitSIL
+    case .emitSIL: .emitSILGen
+    case .emitSILGen: .typecheck
+    case .typecheck, .complete, .custom: nil
+    }
+  }
+}
+
+extension Reproducer.Options {
+  /// These options with the kind one stage earlier in the compile pipeline,
+  /// without the extra arguments that kind's invocation can't take, or `nil`
+  /// if there is no earlier stage.
+  fileprivate var previousStage: Self? {
+    guard let kind = kind.previousStage else { return nil }
+    var result = self
+    result.kind = kind
+    result.extraArgs = extraArgs.filter(kind.accepts)
+    return result
+  }
+
+  /// These options as an `.emitModule` invocation, without the extra arguments
+  /// that request the module as an auxiliary output, or `nil` if no extra
+  /// argument requests it.
+  fileprivate var emittingModuleAsMode: Self? {
+    switch kind {
+    case .emitSIL, .emitIRGen, .emitIR, .emitObject:
+      break
+    // -typecheck, -emit-silgen and completion reject a module output, and the
+    // mode of a custom invocation is always kept.
+    case .typecheck, .emitSILGen, .emitModule, .complete, .custom:
+      return nil
+    }
+    guard extraArgs.contains(where: \.isModuleOutput) else { return nil }
+    var result = self
+    result.kind = .emitModule
+    result.extraArgs.removeAll(where: \.isModuleOutput)
+    return result
+  }
+}
+
+extension PotentialCrasher {
+  fileprivate func withOptions(_ options: Reproducer.Options) -> Self {
+    var result = self
+    result.options = options
+    return result
+  }
 }

@@ -67,8 +67,9 @@ struct ReduceCommand: AsyncParsableCommand {
 
   @Flag(
     help: """
-      With --reprocess, also remove the arguments and solver limits each \
-      reproducer doesn't need to crash
+      With --reprocess, also move each reproducer to the simplest frontend \
+      mode, and remove the arguments and solver limits, that it doesn't need \
+      to crash
       """
   )
   var reduceArgs: Bool = false
