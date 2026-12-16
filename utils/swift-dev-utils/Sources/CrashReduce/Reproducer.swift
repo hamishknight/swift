@@ -179,7 +179,7 @@ public struct Reproducer: Sendable {
       extraOpts.append("-diagnostic-style=\(diagnosticStyle)")
     }
     if options.kind != .complete {
-      extraOpts += options.extraArgs.flatMap(\.rawArgs)
+      extraOpts += options.extraArgs.map(\.inLitTemporaryDirectory).flatMap(\.rawArgs)
     } else {
       extraOpts += options.getSwiftIDETestExtraArgs()
     }
@@ -202,7 +202,7 @@ public struct Reproducer: Sendable {
     case .complete:
       "%target-swift-ide-test -code-completion -batch-code-completion -skip-filecheck -code-completion-diagnostics\(extraOptsStr)\(sourceOrderCompletion) -source-filename"
     case .custom:
-      "%target-swift-frontend \(options.frontendArgs.map(\.printed).joined(separator: " "))"
+      "%target-swift-frontend \(options.frontendArgs.map(\.inLitTemporaryDirectory.printed).joined(separator: " "))"
     }
     inv += " "
     inv += options.inputArgs(for: inputs).joined(separator: " ")
@@ -277,7 +277,7 @@ public struct Reproducer: Sendable {
       decoding: try encoder.encode(header), as: UTF8.self
     )
     let multiBuffer = buffers.count > 1
-    let needsEmptyDir = options.noSDK || multiBuffer
+    let needsEmptyDir = options.noSDK || multiBuffer || options.testCaseHasTemporaryPath
     let emptyDir = needsEmptyDir ? "// RUN: %empty-directory(%t)\n" : ""
     let splitFile = multiBuffer ? "// RUN: split-file %s %t\n" : ""
     let env = options.useGuardMalloc ? " env DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib" : ""
@@ -411,6 +411,17 @@ extension Reproducer.Options {
     return result
   }
 
+  /// Whether the test case's invocation passes a path under `/tmp`, which it moves to lit's `%t`.
+  fileprivate var testCaseHasTemporaryPath: Bool {
+    let args: [Command.Argument] =
+      switch kind {
+      case .custom: frontendArgs
+      case .complete: []
+      case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject: extraArgs
+      }
+    return args.contains { $0.inLitTemporaryDirectory != $0 }
+  }
+
   func executablePath(for toolchain: Toolchain) -> AbsolutePath {
     switch kind {
     case .typecheck, .emitSILGen, .emitSIL, .emitIRGen, .emitIR, .emitObject,
@@ -516,6 +527,30 @@ extension Command.Flag {
   fileprivate static let enableUpcomingFeature =
     swiftc(.enableUpcomingFeature)
   fileprivate static let languageMode = swiftc(.languageMode)
+}
+
+extension Command.Argument {
+  /// This argument, with a path under `/tmp` moved to the same path under lit's `%t`.
+  // The fuzzer writes an output that the frontend reads back to a path under /tmp, because /dev/null reads back empty.
+  fileprivate var inLitTemporaryDirectory: Self {
+    switch self {
+    case .value(let value):
+      return .value(Self.inLitTemporaryDirectory(value))
+    case .option(var option):
+      option.value = Self.inLitTemporaryDirectory(option.value)
+      return .option(option)
+    case .flag:
+      return self
+    }
+  }
+
+  private static func inLitTemporaryDirectory(_ value: String) -> String {
+    var path = FilePath(value)
+    guard path.removePrefix("/tmp") else {
+      return value
+    }
+    return path.isEmpty ? "%t" : "%t/\(path.string)"
+  }
 }
 
 extension Code {
