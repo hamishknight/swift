@@ -214,9 +214,13 @@ public actor ProcessReproducers {
     return inputPaths
   }
 
+  /// Checks each input in every configuration that might reproduce a crash.
+  ///
+  /// - Returns: The crashers found for inputs with a new signature, every
+  ///   signature seen, and the inputs whose compile timed out.
   func getAllNewCrashers(
     for inputs: [AbsolutePath]
-  ) async throws -> ([Crasher], Set<Signature>) {
+  ) async throws -> ([Crasher], Set<Signature>, [TimedOutInput]) {
     let count = inputs.count
     let progress = Atomic(0)
 
@@ -229,6 +233,7 @@ public actor ProcessReproducers {
     }
 
     var seenSigs: Set<Signature> = []
+    var timeouts: [TimedOutInput] = []
 
     let repros = await inputs.parallelUnorderedMap { inputPath -> [Crasher] in
       defer {
@@ -236,10 +241,14 @@ public actor ProcessReproducers {
       }
       var results: [Crasher] = []
       var errors: [any Error] = []
+      var timeout: TimedOutInput?
       do {
         // Evaluate the batches.
         let batch = try self.getPotentialCrashers(for: inputPath)
         results = await batch.eval { input in
+          // Every configuration compiles the same code, so once one has hung
+          // the rest would most likely hang too.
+          guard timeout == nil else { return nil }
           do {
             guard let crasher = try await self.getCrasher(input) else {
               return nil
@@ -249,6 +258,12 @@ public actor ProcessReproducers {
             return crasher
               .withDeterministic(false)
               .withSourceOrderCompletion(false)
+          } catch let error as CompileTimeoutError {
+            let timedOut = TimedOutInput(input: input, error: error)
+            // swift-fuzzer-generate's crash-reduce.log parser reads this line.
+            log.info("timeout: \(timedOut)")
+            timeout = timedOut
+            return nil
           } catch {
             errors.append(error)
             return nil
@@ -261,6 +276,14 @@ public actor ProcessReproducers {
       defer {
         for result in results {
           seenSigs.formUnion(result.signatures.sigs)
+        }
+      }
+      if let timeout {
+        timeouts.append(timeout)
+        // Not reproducing within the timeout doesn't mean it doesn't
+        // reproduce, so leave the input where it is.
+        if results.isEmpty {
+          return []
         }
       }
       if !self.quickMode, results.isEmpty {
@@ -300,7 +323,7 @@ public actor ProcessReproducers {
       }
       return results
     }.flatMap { $0 }.sorted(by: \.path.rawPath)
-    return (repros, seenSigs)
+    return (repros, seenSigs, timeouts)
   }
 
   private func reduceAllCrashers(
@@ -361,7 +384,9 @@ public actor ProcessReproducers {
       try await importExistingReproducers()
     }
     let inputPaths = try getAllInputPaths()
-    let (repros, seenSigs) = try await getAllNewCrashers(for: inputPaths)
+    let (repros, seenSigs, timeouts) = try await getAllNewCrashers(
+      for: inputPaths
+    )
     let reduced = if !checkOnly && !repros.isEmpty {
       try await reduceAllCrashers(repros)
     } else {
@@ -370,7 +395,8 @@ public actor ProcessReproducers {
     let delta = Int(Date().timeIntervalSince(start).rounded())
     log.info("""
       Finished processing \(inputPaths.count) files in \(delta)s, \
-      \(seenSigs.count) unique signatures, \(reduced.count) new reproducers
+      \(seenSigs.count) unique signatures, \(reduced.count) new reproducers, \
+      \(timeouts.count) timed out
       """
     )
     if fileIssues {
@@ -378,7 +404,26 @@ public actor ProcessReproducers {
     }
   }
 
+  /// Checks whether `input` crashes, counting a compile that times out as not
+  /// crashing.
   func checkCrash(
+    of input: PotentialCrasher,
+    matchingSignatures signatures: KnownSignatures? = nil
+  ) async throws -> Crasher? {
+    do {
+      return try await checkCrashReportingTimeout(
+        of: input, matchingSignatures: signatures
+      )
+    } catch is CompileTimeoutError {
+      return nil
+    }
+  }
+
+  /// Checks whether `input` crashes.
+  ///
+  /// - Throws: `CompileTimeoutError` if a compile timed out before a crash
+  ///   was found.
+  private func checkCrashReportingTimeout(
     of input: PotentialCrasher,
     matchingSignatures signatures: KnownSignatures? = nil
   ) async throws -> Crasher? {
@@ -392,13 +437,21 @@ public actor ProcessReproducers {
     }
   }
 
+  /// Checks whether `input` crashes on every run, counting a compile that
+  /// times out as not crashing.
   func checkDeterministicCrash(
     of input: PotentialCrasher
   ) async throws -> Crasher? {
     try await input.withInputFiles { paths in
-      guard let crashInfo = try await toolchain.checkDeterministicCrash(
-        of: paths, options: input.options
-      ) else {
+      let crashInfo: CrashInfo?
+      do {
+        crashInfo = try await toolchain.checkDeterministicCrash(
+          of: paths, options: input.options
+        )
+      } catch is CompileTimeoutError {
+        crashInfo = nil
+      }
+      guard let crashInfo else {
         return nil
       }
       return Crasher(input: input.withDeterministic(), crashInfo: crashInfo)
@@ -416,9 +469,13 @@ public actor ProcessReproducers {
     return result
   }()
 
+  /// - Throws: `CompileTimeoutError` if a compile timed out before a crash
+  ///   was found.
   private func getCrasher(_ input: PotentialCrasher) async throws -> Crasher? {
     log.info("checking: \(input)...".withColor(.gray))
-    guard let crasher = try await checkCrash(of: input) else { return nil }
+    guard let crasher = try await checkCrashReportingTimeout(of: input) else {
+      return nil
+    }
     log.info("found: \(crasher)")
     return crasher
   }

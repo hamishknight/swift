@@ -40,5 +40,7 @@ OPTIONS:
   --quick                 Avoid trying reproducer configurations that are slow
   --check-only            Only check reproducer signatures, don't attempt to reduce or write any test cases
   --rm                    Delete input files on successful reduction
+  --timeout <timeout>     Seconds a compiler invocation may run before it's killed and treated as
+                          a timeout rather than a crash (default: 60)
   -h, --help              Show help information.
 ```

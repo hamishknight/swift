@@ -22,7 +22,7 @@ extension Toolchain {
 
       """)
     try swiftPath.chmod(.executable)
-    return Toolchain(swiftPath: swiftPath, sdkPath: dir)
+    return Toolchain(swiftPath: swiftPath, sdkPath: dir, compileTimeout: .seconds(1))
   }
 }
 

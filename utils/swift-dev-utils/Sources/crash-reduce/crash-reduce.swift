@@ -83,6 +83,14 @@ struct ReduceCommand: AsyncParsableCommand {
   )
   var deleteInputs: Bool = false
 
+  @Option(
+    help: """
+      Seconds a compiler invocation may run before it's killed and treated as \
+      a timeout rather than a crash
+      """
+  )
+  var timeout: Int = 60
+
   @Argument(
     help: ArgumentHelp(
       "Path(s) to crashers; use '-f' for a directory of crashers",
@@ -134,6 +142,12 @@ extension ReduceCommand {
     return sdkPath
   }
 
+  func validate() throws {
+    guard timeout > 0 else {
+      throw ValidationError("--timeout must be a positive number of seconds")
+    }
+  }
+
   func run() async throws {
     let fromDir = self.fromDir.map(\.absoluteInWorkingDir)?.realPath
     let toDir = self.toDir.map(\.absoluteInWorkingDir)?.realPath
@@ -147,7 +161,8 @@ extension ReduceCommand {
       otherInputs: self.otherInputs.map(\.absoluteInWorkingDir),
       toolchain: Toolchain(
         swiftPath: swiftPath.absoluteInWorkingDir,
-        sdkPath: computeSDKPath()
+        sdkPath: computeSDKPath(),
+        compileTimeout: .seconds(timeout)
       ),
       quickMode: quick,
       deleteInputs: deleteInputs,

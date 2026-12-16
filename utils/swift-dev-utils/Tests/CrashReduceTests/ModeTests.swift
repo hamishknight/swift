@@ -70,7 +70,7 @@ struct ModeTests {
         """, in: dir)
       let reproducers = try ReduceArgsTests.reproducers(using: toolchain, in: dir)
 
-      let (crashers, _) = try await reproducers.getAllNewCrashers(
+      let (crashers, _, _) = try await reproducers.getAllNewCrashers(
         for: [try dir.writingInput()]
       )
       #expect(crashers.map(\.input.options.kind) == [mode])

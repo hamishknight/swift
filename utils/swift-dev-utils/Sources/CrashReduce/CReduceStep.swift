@@ -46,9 +46,14 @@ public struct CReduceStep {
   }
 
   func check() async throws -> Bool {
-    let crash = try await args.toolchain.checkCrash(
-      of: files, options: args.options, matchingSignatures: args.signatures
-    )
-    return crash != nil
+    do {
+      let crash = try await args.toolchain.checkCrash(
+        of: files, options: args.options, matchingSignatures: args.signatures
+      )
+      return crash != nil
+    } catch is CompileTimeoutError {
+      // A candidate that hangs doesn't reproduce the crash.
+      return false
+    }
   }
 }

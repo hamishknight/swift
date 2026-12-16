@@ -258,3 +258,18 @@ extension Crasher: CustomStringConvertible {
     "\(signatures) | \(input)"
   }
 }
+
+/// A potential crasher whose compile was killed for running past the compile
+/// timeout.
+struct TimedOutInput {
+  var input: PotentialCrasher
+  var error: CompileTimeoutError
+}
+
+extension TimedOutInput: CustomStringConvertible {
+  /// `Crasher.description`'s layout with the timeout in place of the
+  /// signatures, e.g. `60s | (typecheck, solver-limits) foo.swift`.
+  var description: String {
+    "\(error.formattedTimeout) | \(input)"
+  }
+}
